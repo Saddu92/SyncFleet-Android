@@ -1,63 +1,69 @@
+import { useEffect, useState, type ComponentType } from "react";
+import { Stack, useLocalSearchParams } from "expo-router";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 
-import { useEffect, useState } from "react";
-import { router, useLocalSearchParams } from "expo-router";
-import { ActivityIndicator, Text, TouchableOpacity, View } from "react-native";
+type TripMap = ComponentType<{ code: string }>;
 
-type LeafletMapComponent = React.ComponentType<{ code: string }>;
-
+// Android and iOS use map.native.tsx. Leaflet needs a browser DOM.
 export default function TripMapScreen() {
   const params = useLocalSearchParams<{ code?: string | string[] }>();
-  const code = Array.isArray(params.code) ? params.code[0] : params.code;
-
-  const [MapComponent, setMapComponent] =
-    useState<LeafletMapComponent | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const code = (
+    Array.isArray(params.code) ? params.code[0] : params.code
+  )?.trim();
+  const [MapComponent, setMapComponent] = useState<TripMap | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!code) return;
     let active = true;
-
-    // Import Leaflet only after this screen mounts in the browser.
+    setFailed(false);
     import("../../../components/TripLeafletMap")
-      .then((module) => {
-        if (active) setMapComponent(() => module.default);
+      .then(({ default: Map }) => {
+        if (active) setMapComponent(() => Map);
       })
       .catch((error) => {
-        console.error("Failed to load Leaflet map:", error);
-        if (active) setLoadError("Could not load the map. Check the browser console.");
+        if (!active) return;
+        console.error("Could not load TripLeafletMap", error);
+        setFailed(true);
       });
-
     return () => {
       active = false;
     };
-  }, []);
+  }, [code, attempt]);
 
   return (
-    <View style={{ flex: 1, minHeight: 500, backgroundColor: "#F8FAFC" }}>
-      <View style={{ padding: 12, backgroundColor: "#FFFFFF" }}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Text style={{ color: "#2563EB", fontWeight: "600" }}>← Back</Text>
-        </TouchableOpacity>
-      </View>
-
-      {loadError ? (
-        <View style={{ padding: 20 }}>
-          <Text>{loadError}</Text>
-        </View>
-      ) : MapComponent && code ? (
-        <MapComponent code={code} />
+    <View style={{ flex: 1, minHeight: 500, backgroundColor: "#f8fafc" }}>
+      <Stack.Screen options={{ title: "Trip map" }} />
+      {code && MapComponent ? (
+        <MapComponent key={code} code={code} />
       ) : (
         <View
           style={{
             flex: 1,
-            minHeight: 400,
-            alignItems: "center",
             justifyContent: "center",
+            alignItems: "center",
+            gap: 12,
           }}
         >
-          <ActivityIndicator size="large" />
-          <Text style={{ marginTop: 12, color: "#475569" }}>
-            Loading SyncFleet map…
-          </Text>
+          {!code ? (
+            <Text>Trip code is missing.</Text>
+          ) : failed ? (
+            <>
+              <Text>Could not load the trip map.</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setAttempt((n) => n + 1)}
+              >
+                <Text style={{ padding: 12, color: "#00664b" }}>Try again</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <ActivityIndicator size="large" />
+              <Text>Loading SyncFleet map…</Text>
+            </>
+          )}
         </View>
       )}
     </View>

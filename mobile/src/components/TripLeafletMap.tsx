@@ -6,7 +6,10 @@ import "leaflet/dist/leaflet.css";
 
 import { API_URL } from "../constants/config";
 import { api } from "../services/api";
-import { getUser } from "../services/storage";
+import {
+  getUser,
+  getToken,
+} from "../services/storage";
 import { socket } from "../services/socket";
 
 type Point = { lat: number; lng: number };
@@ -118,10 +121,12 @@ export default function TripLeafletMap({ code }: { code: string }) {
     let active = true;
 
     async function connectToTrip() {
-      const user = await getUser();
+    const [user, token] = await Promise.all([
+  getUser(),
+  getToken(),
+]);
       if (!active) return;
-
-      if (!user?.id || !user?.name) {
+if (!user?.id || !user?.name || !token) {
         setMessage("Please log in to join this trip.");
         return;
       }
@@ -129,11 +134,10 @@ export default function TripLeafletMap({ code }: { code: string }) {
 
       const onConnect = () => {
         setConnected(true);
-        socket.emit("join-room", {
-          roomCode: code,
-          username: user.name,
-          userId: user.id,
-        });
+       socket.emit("join-room", {
+  roomCode: code,
+  token,
+});
       };
 
       const onDisconnect = () => setConnected(false);

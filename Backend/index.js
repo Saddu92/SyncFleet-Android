@@ -1,1461 +1,3 @@
-//   import express from "express";
-//   import http from "http";
-//   import { Server } from "socket.io";
-//   import cors from "cors";
-//   import dotenv from "dotenv";
-//   import connectDB from "./config/db.js";
-//   import authRoutes from "./routes/authRoutes.js";
-//   import roomRoutes from "./routes/roomRoutes.js";
-//   import haversine from "haversine-distance";
-//   import orsRoutes from "./routes/orsRoutes.js";
-//   import Room from "./models/Room.js";
-//   import redis from "./utils/redis.js";
-//   import crypto from "crypto"; // add at top if not present
-
-//   // Redis Lua helpers to reduce command count (Upstash-friendly)
-//   redis.defineCommand("setSosState", {
-//     numberOfKeys: 2,
-//     lua: `
-//       redis.call("SET", KEYS[1], ARGV[1])
-//       if tonumber(ARGV[3]) and tonumber(ARGV[3]) > 0 then
-//         redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
-//       end
-//       if ARGV[1] == "true" then
-//         redis.call("SADD", KEYS[2], ARGV[2])
-//       else
-//         redis.call("SREM", KEYS[2], ARGV[2])
-//       end
-//       if tonumber(ARGV[3]) and tonumber(ARGV[3]) > 0 then
-//         redis.call("EXPIRE", KEYS[2], tonumber(ARGV[3]))
-//       end
-//       return 1
-//     `,
-//   });
-
-//   redis.defineCommand("incrUnread", {
-//     numberOfKeys: 1,
-//     lua: `
-//       local users = redis.call("SMEMBERS", KEYS[1])
-//       local res = {}
-//       local ttl = tonumber(ARGV[3])
-//       for i = 1, #users do
-//         local u = users[i]
-//         if u ~= ARGV[1] then
-//           local key = ARGV[2] .. u
-//           local c = redis.call("INCR", key)
-//           if ttl and ttl > 0 then
-//             redis.call("EXPIRE", key, ttl)
-//           end
-//           res[#res + 1] = u
-//           res[#res + 1] = c
-//         end
-//       end
-//       return res
-//     `,
-//   });
-
-
-//   dotenv.config();
-//   connectDB();
-
-//   const app = express();
-//   const server = http.createServer(app);
-
-//   const io = new Server(server, {
-//     cors: {
-//       // allow_origins=["*"]  
-//       origin: [
-//         "http://localhost:8081",
-//         "http://localhost:5173",
-//         process.env.FRONTEND_URL,
-//       "https://syncfleet-teal.vercel.app",
-//       /\.vercel\.app$/,
-//       ],
-//       methods: ["GET", "POST"],
-//       credentials: true,
-//     },
-//   });
-
-
-//   app.use(
-//     cors({
-//       origin: [
-//         "http://localhost:8081",
-//         "http://localhost:5173",
-//         process.env.FRONTEND_URL,
-//       "https://syncfleet-teal.vercel.app",
-//       ],
-//       credentials: true,
-//     })
-//   );
-//   app.get("/", (req, res) => {
-//     res.send("🚀 SyncFleet Backend is running");
-//   });
-//   app.use(express.json());
-//   app.use("/api/auth", authRoutes);
-//   app.use("/api/room", roomRoutes);
-//   app.use("/api/ors", orsRoutes);
-//   app.set("io", io);
-//   const PORT = process.env.PORT || 5000;
-//   const userSocketMap = new Map();
-//   const roomCreators = {};
-
-
-//   const ALERT_COOLDOWN = 30000;
-
-//   const GEOFENCE_KEY = (roomCode) => `room:${roomCode}:geofence`;
-//   const GEOFENCE_CENTER_KEY = (roomCode) => `room:${roomCode}:geofence:center`;
-//   const SOS_SET_KEY = (roomCode) => `room:${roomCode}:sos:users`;
-//   const SOS_INIT_KEY = (roomCode) => `room:${roomCode}:sos:init`;
-//   const SOS_KEY = (roomCode, userId) => `room:${roomCode}:user:${userId}:sos`;
-//   const applySosState = (pipe, roomCode, userId, isSos) => {
-//     pipe.setSosState(
-//       SOS_KEY(roomCode, userId),
-//       SOS_SET_KEY(roomCode),
-//       isSos ? "true" : "false",
-//       userId,
-//       SOS_TTL_SEC
-//     );
-//   };
-//   const STATIONARY_THRESHOLD = process.env.STATIONARY_THRESHOLD_MS
-//     ? parseInt(process.env.STATIONARY_THRESHOLD_MS, 10)
-//     : 30 * 1000; // 30 seconds in test mode
-//   const STATIONARY_CONFIRM_TIMEOUT = process.env.STATIONARY_CONFIRM_TIMEOUT_MS
-//     ? parseInt(process.env.STATIONARY_CONFIRM_TIMEOUT_MS, 10)
-//     : 60 * 1000; // 1 minute for auto-SOS timeout
-//   const LOCATION_EMIT_MS = process.env.LOCATION_EMIT_MS
-//     ? parseInt(process.env.LOCATION_EMIT_MS, 10)
-//     : 5000;
-//   const LOCATION_MIN_MOVE_M = process.env.LOCATION_MIN_MOVE_M
-//     ? parseInt(process.env.LOCATION_MIN_MOVE_M, 10)
-//     : 5;
-//   const CHAT_TTL_SEC = process.env.CHAT_TTL_SEC
-//     ? parseInt(process.env.CHAT_TTL_SEC, 10)
-//     : 120;
-//   const CHAT_HISTORY_LIMIT = process.env.CHAT_HISTORY_LIMIT
-//     ? parseInt(process.env.CHAT_HISTORY_LIMIT, 10)
-//     : 50;
-//   const LOCATIONS_TTL_SEC = process.env.LOCATIONS_TTL_SEC
-//     ? parseInt(process.env.LOCATIONS_TTL_SEC, 10)
-//     : 120;
-//   const SOS_TTL_SEC = process.env.SOS_TTL_SEC
-//     ? parseInt(process.env.SOS_TTL_SEC, 10)
-//     : 180;
-//   const UNREAD_TTL_SEC = process.env.UNREAD_TTL_SEC
-//     ? parseInt(process.env.UNREAD_TTL_SEC, 10)
-//     : 180;
-//   const lastLocationUpdate = new Map();
-//   const pendingConfirmations = {};
-
-//   console.log(
-//     `⏱️ Stationary threshold set to ${Math.round(STATIONARY_THRESHOLD / 1000)}s`
-//   );
-
-
-//   // Periodic stationary check - OPTIMIZED with local cache
-//   const stationaryCache = {}; // Local cache to avoid repeated Redis reads
-//   setInterval(async () => {
-//     const now = Date.now();
-
-//     // 🔹 Get all rooms from active connections (instead of KEYS scan)
-//     const rooms = new Set();
-//     for (const [userId, socketId] of userSocketMap.entries()) {
-//       const sock = io.sockets.sockets.get(socketId);
-//       if (sock?.data.roomCode) rooms.add(sock.data.roomCode);
-//     }
-
-//     // 🔹 Check each active room in one batch
-//     for (const roomCode of rooms) {
-//       const pipe = redis.pipeline();
-//       const playerKeys = [];
-//       const toStationary = [];
-      
-//       // Get all sockets in this room
-//       const roomSockets = io.sockets.adapter.rooms.get(roomCode) || [];
-      
-//       for (const socketId of roomSockets) {
-//         const sock = io.sockets.sockets.get(socketId);
-//         if (sock?.data.userId) {
-//           const userKey = `room:${roomCode}:user:${sock.data.userId}:lastMove`;
-//           const stationaryKey = `room:${roomCode}:user:${sock.data.userId}:stationary`;
-//           playerKeys.push({ socketId: socketId, userId: sock.data.userId, userKey, stationaryKey });
-//           pipe.get(userKey);
-//           pipe.get(stationaryKey);
-//         }
-//       }
-
-//       if (playerKeys.length === 0) continue;
-
-//       // Execute batch
-//       const results = await pipe.exec();
-      
-//       // Process results
-//       for (let i = 0; i < playerKeys.length; i++) {
-//         const { socketId, userId, userKey, stationaryKey } = playerKeys[i];
-//         const last = parseInt(results[i * 2], 10);
-//         const alreadyStationary = results[i * 2 + 1];
-
-//         if (!last || now - last < STATIONARY_THRESHOLD) continue;
-//         if (alreadyStationary === "true") continue;
-
-//         // Mark for batch Redis update
-//         toStationary.push(stationaryKey);
-
-//         const sock = io.sockets.sockets.get(socketId);
-//         if (!sock) continue;
-
-//         const username = sock.data?.username || "Unknown";
-
-//         try {
-//           const durationText = STATIONARY_THRESHOLD >= 60000
-//             ? `${Math.round(STATIONARY_THRESHOLD / 60000)} minute(s)`
-//             : `${Math.round(STATIONARY_THRESHOLD / 1000)} second(s)`;
-
-//           console.log(`→ stationary-confirm request for room=${roomCode}, user=${username}, timeout=${STATIONARY_CONFIRM_TIMEOUT}ms`);
-
-//           sock.emit("stationary-confirm", {
-//             message: `We've noticed you haven't moved for ${durationText}. Are you alright?`,
-//             timeout: STATIONARY_CONFIRM_TIMEOUT,
-//           });
-//         } catch {
-//           io.to(roomCode).emit("user-stationary", {
-//             userId,
-//             username,
-//             since: last,
-//           });
-
-//           io.to(roomCode).emit("room-message", {
-//             from: "System",
-//             type: "warning",
-//             content: `⚠️ ${username} has been stationary for more than ${Math.round(
-//               STATIONARY_THRESHOLD / 60000
-//             )} minutes.`,
-//             timestamp: Date.now(),
-//           });
-//           continue;
-//         }
-
-//         if (!pendingConfirmations[roomCode]) {
-//           pendingConfirmations[roomCode] = {};
-//         }
-
-//         if (pendingConfirmations[roomCode][userId]) {
-//           clearTimeout(pendingConfirmations[roomCode][userId]);
-//         }
-
-//         pendingConfirmations[roomCode][userId] = setTimeout(async () => {
-//           const stillStationary = await redis.get(stationaryKey);
-//           if (stillStationary !== "true") {
-//             delete pendingConfirmations[roomCode][userId];
-//             return;
-//           }
-
-//           if (!pendingConfirmations[roomCode]?.[userId]) {
-//             return;
-//           }
-          
-//           const sosPipe = redis.pipeline();
-//           applySosState(sosPipe, roomCode, userId, true);
-//           await sosPipe.exec();
-
-//           console.log(`🚨 stationary timeout -> auto SOS for room=${roomCode}, user=${username}, userId=${userId}`);
-
-//           io.to(roomCode).emit("user-sos", {
-//             socketId: socketId,
-//             username,
-//             userId,
-//           });
-
-//           io.to(roomCode).emit("room-message", {
-//             from: "System",
-//             type: "sos",
-//             content: `🚨 ${username} is unresponsive and may need help!`,
-//             timestamp: Date.now(),
-//           });
-
-//           io.to(roomCode).emit("chat-message", {
-//             id: crypto.randomUUID(),
-//             sender: "System",
-//             senderId: "system",
-//             content: `🚨 ${username} is unresponsive and may need help!`,
-//             type: "sos",
-//             timestamp: Date.now(),
-//           });
-
-//           delete pendingConfirmations[roomCode][userId];
-//         }, STATIONARY_CONFIRM_TIMEOUT);
-//       }
-
-//       if (toStationary.length) {
-//         const setPipe = redis.pipeline();
-//         for (const key of toStationary) {
-//           setPipe.set(key, "true");
-//         }
-//         await setPipe.exec();
-//       }
-//     }
-//   }, 30 * 1000);
-
-//   // SOCKET HANDLERS
-//   io.on("connection", (socket) => {
-//     console.log(`🔌 New client connected: ${socket.id}`);
-
-
-//     socket.on("join-room", async ({ roomCode, username, userId }) => {
-//       const joinPipe = redis.pipeline();
-//       joinPipe.sadd(`room:${roomCode}:chat:users`, userId);
-//       joinPipe.hgetall(GEOFENCE_KEY(roomCode));
-//       joinPipe.smembers(SOS_SET_KEY(roomCode));
-//       joinPipe.get(SOS_INIT_KEY(roomCode));
-//       joinPipe.get(GEOFENCE_CENTER_KEY(roomCode));
-//       const joinResults = await joinPipe.exec();
-
-//       const geofenceState = joinResults[1]?.[1] || {};
-//       socket.emit("geofence-init", geofenceState);
-      
-//       // Send current geofence radius
-    
-//       // Send current geofence radius and state safely
-//       const radiusKey = `room:${roomCode}:geofence:radius`;
-//       const currentRadius = await redis.get(radiusKey);
-
-//       const parsedRadius = Number.parseInt(currentRadius ?? "", 10);
-//       const creator = roomCreators[roomCode];
-
-//       const radius =
-//         Number.isFinite(parsedRadius) && parsedRadius > 0
-//           ? parsedRadius
-//           : creator?.radius ?? 300;
-
-//       if (currentRadius) {
-//         socket.emit("geofence-radius-update", { radius });
-//       }
-
-//       const storedCenterRaw = joinResults[4]?.[1];
-//       let storedCenter = null;
-
-//       if (storedCenterRaw) {
-//         try {
-//           storedCenter = JSON.parse(storedCenterRaw);
-//         } catch (error) {
-//           console.error("Invalid saved geofence center:", error);
-//         }
-//       }
-
-//       const center = storedCenter ?? creator?.coords ?? null;
-
-//       if (center) {
-//         socket.emit("geofence-state-update", {
-//           center,
-//           radius,
-//         });
-//       }
-
-//       let sosUserIds = joinResults[2]?.[1] || [];
-//       const sosState = {};
-
-//       // One-time fallback for legacy keys; populate set to avoid future KEYS
-//       if (!sosUserIds.length) {
-//         const init = joinResults[3]?.[1];
-//         if (!init) {
-//           const sosKeys = await redis.keys(`room:${roomCode}:user:*:sos`);
-//           if (sosKeys.length) {
-//             const pipe = redis.pipeline();
-//             for (const key of sosKeys) pipe.get(key);
-//             const results = await pipe.exec();
-
-//             const migratePipe = redis.pipeline();
-//             for (let i = 0; i < sosKeys.length; i++) {
-//               const val = results[i]?.[1];
-//               if (val === "true") {
-//                 const [, , , userId] = sosKeys[i].split(":");
-//                 sosUserIds.push(userId);
-//                 migratePipe.sadd(SOS_SET_KEY(roomCode), userId);
-//               }
-//             }
-//             migratePipe.set(SOS_INIT_KEY(roomCode), "1");
-//             await migratePipe.exec();
-//           } else {
-//             await redis.set(SOS_INIT_KEY(roomCode), "1");
-//           }
-//         }
-//       }
-
-//       for (const userId of sosUserIds) {
-//         const socketId = userSocketMap.get(userId);
-//         if (socketId) sosState[socketId] = true;
-//       }
-
-//       socket.emit("sos-init", sosState);
-
-
-//       if (!roomCode || !username || !userId) {
-//         console.warn("⚠ join-room failed:", { roomCode, username, userId });
-//         return;
-//       }
-
-//       socket.data.roomCode = roomCode;
-//       socket.data.userId = userId;
-//       socket.data.username = username;
-//       await redis.set(
-//         `room:${roomCode}:user:${userId}:status`,
-//         "online",
-//         "EX",
-//         20
-//       );
-
-//       socket.to(roomCode).emit("user-status", {
-//         userId,
-//         status: "online",
-//       });
-
-//       if (userSocketMap.has(userId)) {
-//         const oldSocketId = userSocketMap.get(userId);
-//         const oldSocket = io.sockets.sockets.get(oldSocketId);
-//         if (oldSocket) {
-//           oldSocket.disconnect(true);
-//           console.log(
-//             `❌ Disconnected old socket ${oldSocketId} for user ${username} (${userId})`
-//           );
-//         }
-//       }
-
-//       userSocketMap.set(userId, socket.id);
-//       socket.join(roomCode);
-
-//       Room.findOne({ code: roomCode })
-//         .then(async (room) => {
-//           if (room) {
-//             const isCreator = room.createdBy.toString() === userId;
-//             socket.data.isCreator = isCreator;
-
-//             if (isCreator) {
-//               const savedRadiusRaw = await redis.get(`room:${roomCode}:geofence:radius`);
-//               roomCreators[roomCode] = {
-//                 userId,
-//                 socketId: socket.id,
-//                 coords: null,
-//                 radius: savedRadiusRaw ? parseInt(savedRadiusRaw, 10) : 300,
-//               };
-//               console.log(`👑 ${username} is the room creator for ${roomCode}`);
-//             }
-
-//             console.log(
-//               `👤 ${username} (${userId}) joined room ${roomCode} ${
-//                 isCreator ? "(CREATOR)" : ""
-//               }`
-//             );
-
-//             const users = [...(io.sockets.adapter.rooms.get(roomCode) || [])].map(
-//               (socketId) => {
-//                 const sock = io.sockets.sockets.get(socketId);
-//                 return {
-//                   socketId,
-//                   userId: sock?.data.userId,
-//                   username: sock?.data.username,
-//                   isCreator: sock?.data.isCreator || false,
-//                 };
-//               }
-//             );
-
-//             // Send the joining client the latest known positions. Without this,
-//             // a client that joins after another member's last GPS update won't
-//             // show that member until their position changes again.
-//             const savedLocations = await redis.hgetall(
-//               `room:${roomCode}:locations`
-//             );
-//             for (const member of users) {
-//               if (!member.socketId || member.socketId === socket.id) continue;
-
-//               const savedLocation = savedLocations[member.socketId];
-//               if (!savedLocation) continue;
-
-//               try {
-//                 socket.emit("location-update", {
-//                   socketId: member.socketId,
-//                   userId: member.userId,
-//                   username: member.username,
-//                   coords: JSON.parse(savedLocation),
-//                   isCreator: member.isCreator,
-//                 });
-//               } catch (error) {
-//                 console.error(
-//                   `Invalid saved location for socket ${member.socketId}:`,
-//                   error
-//                 );
-//               }
-//             }
-
-//             io.to(roomCode).emit("room-users", users);
-//             socket.to(roomCode).emit("user-joined", {
-//               username,
-//               userId,
-//               socketId: socket.id,
-//               isCreator,
-//             });
-//           }
-//         })
-//         .catch((err) => {
-//           console.error("Error checking room creator:", err);
-//         });
-//     });
-
-//   socket.on("get-chat-history", async ({ roomCode }) => {
-//     const raw = await redis.lrange(
-//       `room:${roomCode}:chat:messages`,
-//       -CHAT_HISTORY_LIMIT,
-//       -1
-//     );
-
-//     const messages = raw.map(JSON.parse);
-//     socket.emit("chat-history", messages);
-//   });
-
-//   socket.on("get-unread-count", async ({ roomCode, userId }) => {
-//     const count =
-//       (await redis.get(`room:${roomCode}:chat:unread:${userId}`)) || 0;
-
-//     socket.emit("unread-count", Number(count));
-//   });
-//   socket.on("mark-chat-seen", async ({ roomCode, userId }) => {
-//     await redis.del(`room:${roomCode}:chat:unread:${userId}`);
-//     socket.emit("unread-count", 0);
-//   });
-
-
-
-
-//     socket.on("location-update", async ({ roomCode, coords }) => {
-//       console.log("📍 LOCATION RECEIVED:", {
-//       roomCode,
-//       user: socket.data.username,
-//       coords,
-//     });
-
-//     // Use the room the socket actually joined.
-//     roomCode = socket.data.roomCode || roomCode;
-
-//     if (!roomCode || !coords) {
-//       console.log("⚠️ Missing roomCode or coordinates");
-//       return;
-//     }
-
-//     const lat = Number(coords.lat);
-//     const lng = Number(coords.lng);
-
-//     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-//       console.log("⚠️ Invalid coordinates:", coords);
-//       return;
-//     }
-
-//     coords = { lat, lng };
-
-//     // After obtaining coords, geofenceCenter, radius, and userId:
-// const distance = haversine(coords, geofenceCenter);
-// const isOutside = distance > radius;
-
-// const previousStatus = await redis.hget(
-//   GEOFENCE_KEY(roomCode),
-//   userId
-// );
-
-// const wasOutside = previousStatus === "outside";
-
-// // Save the current status
-// await redis.hset(
-//   GEOFENCE_KEY(roomCode),
-//   userId,
-//   isOutside ? "outside" : "inside"
-// );
-
-// // Notify only when the member first appears outside
-// // or crosses from inside to outside.
-// if (isOutside && !wasOutside) {
-//   io.to(roomCode).emit("anomaly-alert", {
-//     type: "outside",
-//     userId,
-//     message: `${userId} has moved outside the geofence radius.`,
-//     distance,
-//     radius,
-//   });
-
-//   io.to(roomCode).emit("room-message", {
-//     message: {
-//       type: "geofence",
-//       text: `${userId} is outside the allowed radius.`,
-//       userId,
-//     },
-//   });
-// }
-
-// // Keep the map's geofence status synchronized.
-// io.to(roomCode).emit("geofence-update", {
-//   userId,
-//   isOutside,
-//   distance,
-//   radius,
-// });
-
-//       const isCreator = socket.data.isCreator || false;
-
-//       // Server-side rate limit to reduce Redis load
-//       const now = Date.now();
-//       const last = lastLocationUpdate.get(socket.id);
-//       if (last) {
-//         try {
-//           const dist = haversine(last.coords, coords);
-//           if (dist < LOCATION_MIN_MOVE_M && now - last.ts < LOCATION_EMIT_MS) {
-//             return;
-//           }
-//         } catch {
-//           // ignore distance errors and continue
-//         }
-//       }
-//       lastLocationUpdate.set(socket.id, { coords, ts: now });
-
-//       const redisKey = `room:${roomCode}:locations`;
-//       const currentKey = socket.id;
-//       const prevKey = `${socket.id}:prev`;
-
-//       const prevRaw = await redis.hget(redisKey, prevKey);
-//       const prevLoc = prevRaw ? JSON.parse(prevRaw) : null;
-//   // ✅ Update creator coords
-//   if (isCreator && roomCreators[roomCode]) {
-//     roomCreators[roomCode].coords = coords;
-//     await redis.set(GEOFENCE_CENTER_KEY(roomCode), JSON.stringify(coords));
-//     io.to(roomCode).emit("geofence-state-update", {
-//       center: coords,
-//       radius: roomCreators[roomCode].radius || 300,
-//     });
-//   }
-
-//       let moved = true;
-//       if (prevLoc) {
-//         try {
-//           moved = haversine(prevLoc, coords) > 5;
-//         } catch {
-//           moved = true;
-//         }
-//       }
-
-//       const locPipe = redis.pipeline();
-//       locPipe.hset(redisKey, {
-//         [prevKey]: JSON.stringify(coords),
-//         [currentKey]: JSON.stringify(coords),
-//       });
-//       if (LOCATIONS_TTL_SEC > 0) {
-//         locPipe.expire(redisKey, LOCATIONS_TTL_SEC);
-//       }
-//       await locPipe.exec();
-
-//       if (moved) {
-//         const movePipe = redis.pipeline();
-//         movePipe.set(
-//           `room:${roomCode}:user:${socket.data.userId}:lastMove`,
-//           Date.now()
-//         );
-//         movePipe.set(
-//           `room:${roomCode}:user:${socket.data.userId}:status`,
-//           "online",
-//           "EX",
-//           20
-//         );
-
-//         const stationaryKey = `room:${roomCode}:user:${socket.data.userId}:stationary`;
-//         movePipe.get(stationaryKey);
-//         const moveResults = await movePipe.exec();
-//         const wasStationary = moveResults[2]?.[1];
-
-//         if (wasStationary === "true") {
-//           const clearPipe = redis.pipeline();
-//           applySosState(clearPipe, roomCode, socket.data.userId, false);
-//           clearPipe.set(stationaryKey, "false");
-//           await clearPipe.exec();
-
-//           io.to(roomCode).emit("user-stationary-cleared", {
-//             socketId: socket.id,
-//             username: socket.data.username,
-            
-//           });
-//   io.to(roomCode).emit("user-sos-cleared", {
-//       socketId: socket.id,
-//       username: socket.data.username,
-//       userId: socket.data.userId,
-//     });
-
-//           io.to(roomCode).emit("room-message", {
-//             from: "System",
-//             type: "info",
-//             content: `${socket.data.username} is moving again.`,
-//             timestamp: Date.now(),
-//           });
-//         }
-//       }
-
-//       // ✅ location-update emit MUST be OUTSIDE the moved block
-//       io.to(roomCode).emit("location-update", {
-//         socketId: socket.id,
-//         username: socket.data.username,
-//         coords,
-//         isCreator,
-//         geofenceRadius: roomCreators[roomCode]?.radius,
-//       });
-
-//       // ✅ Update creator coords
-//     if (!isCreator && roomCreators[roomCode]?.coords) {
-//     const creatorCoords = roomCreators[roomCode].coords;
-    
-//     // Get the current geofence radius from Redis, default to 300
-//     const radiusKey = `room:${roomCode}:geofence:radius`;
-//     const storedRadius = await redis.get(radiusKey);
-//     const GEOFENCE_RADIUS = storedRadius ? parseInt(storedRadius, 10) : 300;
-
-//     try {
-//       const distance = haversine(coords, creatorCoords);
-//       const redisKey = GEOFENCE_KEY(roomCode);
-//       const userId = socket.data.userId;
-
-//       const wasOutside = await redis.hget(redisKey, userId);
-//       const isOutside = distance > GEOFENCE_RADIUS;
-
-//       // 🔴 ENTERED geofence violation
-//       if (isOutside && !wasOutside) {
-//         await redis.hset(redisKey, userId, "1");
-
-//         io.to(roomCode).emit("geofence-update", {
-//           userId,
-//           socketId: socket.id,
-//           isOutside: true,
-//           distance: Math.round(distance),
-//         });
-
-//         // Emit anomaly alert for toast notification
-//         io.to(roomCode).emit("anomaly-alert", {
-//           socketId: socket.id,
-//           username: socket.data.username,
-//           type: "geofence",
-//           distance: Math.round(distance),
-//         });
-
-//         io.to(roomCode).emit("room-message", {
-//           from: "System",
-//           type: "warning",
-//           content: `⚠️ ${socket.data.username} is ${Math.round(distance)}m away from the group leader!`,
-//           timestamp: Date.now(),
-//         });
-//       }
-
-//       // 🟢 RE-ENTERED geofence (THIS FIXES YOUR ISSUE)
-//       if (!isOutside && wasOutside) {
-//         await redis.hdel(redisKey, userId);
-
-//         io.to(roomCode).emit("geofence-update", {
-//           userId,
-//           socketId: socket.id,
-//           isOutside: false,
-//         });
-
-//         io.to(roomCode).emit("room-message", {
-//           from: "System",
-//           type: "info",
-//           content: `✅ ${socket.data.username} is back inside the group range.`,
-//           timestamp: Date.now(),
-//         });
-//       }
-//     } catch (err) {
-//       console.error("Geofence error:", err);
-//     }
-//   }
-
-//     });
-
-//     socket.on("stationary-response", async ({ roomCode, response }) => {
-//       const { userId, username } = socket.data;
-//       if (!roomCode || !userId) return;
-
-//       console.log(`[stationary] response from user=${username}, room=${roomCode}, response=${response}`);
-
-//       // clear timeout
-//       if (pendingConfirmations[roomCode]?.[userId]) {
-//         clearTimeout(pendingConfirmations[roomCode][userId]);
-//         delete pendingConfirmations[roomCode][userId];
-//       }
-
-//       const stationaryKey = `room:${roomCode}:user:${userId}:stationary`;
-
-//       if (response === "yes") {
-//         const okPipe = redis.pipeline();
-//         applySosState(okPipe, roomCode, userId, false);
-
-//         // ✅ USER IS OK → CLEAR STATIONARY IN REDIS
-//         okPipe.set(stationaryKey, "false");
-
-//         // refresh lastMove so timer resets
-//         okPipe.set(`room:${roomCode}:user:${userId}:lastMove`, Date.now());
-//         await okPipe.exec();
-
-//         io.to(roomCode).emit("user-stationary-cleared", {
-//           socketId: socket.id,
-//           username,
-//         });
-
-//         // ✅ ALSO CLEAR SOS ALERT
-//         io.to(roomCode).emit("user-sos-cleared", {
-//           socketId: socket.id,
-//           username,
-//           userId,
-//         });
-
-//         io.to(roomCode).emit("room-message", {
-//           from: "System",
-//           type: "info",
-//           content: `✅ ${username} confirmed they are OK.`,
-//           timestamp: Date.now(),
-//         });
-//       } else {
-//         // ❗ USER NEEDS HELP → trigger SOS
-//         const sosPipe = redis.pipeline();
-//         applySosState(sosPipe, roomCode, userId, true);
-//         await sosPipe.exec();
-
-//         io.to(roomCode).emit("user-sos", {
-//           socketId: socket.id,
-//           username,
-//           userId,
-//         });
-
-//         io.to(roomCode).emit("room-message", {
-//           from: "System",
-//           type: "sos",
-//           content: `🚨 ${username} indicated they need help!`,
-//           timestamp: Date.now(),
-//         });
-
-//         io.to(roomCode).emit("chat-message", {
-//           id: crypto.randomUUID(),
-//           sender: "System",
-//           senderId: "system",
-//           content: `🚨 ${username} indicated they need help!`,
-//           type: "sos",
-//           timestamp: Date.now(),
-//         });
-//       }
-//     });
-
-//     socket.on("manual-sos", async ({ roomCode }) => {
-//       const { userId, username } = socket.data;
-//       if (!roomCode || !userId) return;
-
-//       const sosPipe = redis.pipeline();
-//       applySosState(sosPipe, roomCode, userId, true);
-//       await sosPipe.exec();
-
-//       io.to(roomCode).emit("user-sos", {
-//         socketId: socket.id,
-//         username,
-//         userId,
-//       });
-
-//       io.to(roomCode).emit("room-message", {
-//         from: "System",
-//         type: "sos",
-//         content: `🚨 ${username} is requesting help!`,
-//         timestamp: Date.now(),
-//       });
-//     });
-
-//   //   socket.on("geofence-radius-update", async ({ roomCode, radius }) => {
-//   //     const { userId, username, isCreator } = socket.data;
-//   //     if (!roomCode || !userId || typeof radius !== 'number') return;
-
-//   //     if (!isCreator) {
-//   //       return;
-//   //     }
-
-//   //     // Store the radius in Redis
-//   //     const radiusKey = `room:${roomCode}:geofence:radius`;
-//   //     await redis.set(radiusKey, radius.toString());
-//   //     if (roomCreators[roomCode]) {
-//   //       roomCreators[roomCode].radius = radius;
-//   //       io.to(roomCode).emit("geofence-state-update", {
-//   //         center: roomCreators[roomCode].coords,
-//   //         radius,
-//   //       });
-//   //     }
-
-//   //     // Re-evaluate all connected users' geofence status with the new radius
-//   //     if (roomCreators[roomCode]?.coords) {
-//   //       const creatorCoords = roomCreators[roomCode].coords;
-//   //       const locationsKey = `room:${roomCode}:locations`;
-//   //       const geofenceKey = GEOFENCE_KEY(roomCode);
-        
-//   //       // Get all sockets in the room
-//   //       const roomSockets = io.sockets.adapter.rooms.get(roomCode);
-//   //       if (roomSockets) {
-//   //         for (const socketId of roomSockets) {
-//   //           const sock = io.sockets.sockets.get(socketId);
-//   //           if (!sock || sock.data.isCreator) continue; // Skip creator and invalid sockets
-            
-//   //           try {
-//   //             // Get user's current location from Redis
-//   //             const userLocRaw = await redis.hget(locationsKey, socketId);
-//   //             if (!userLocRaw) continue;
-              
-//   //             const userCoords = JSON.parse(userLocRaw);
-//   //             const distance = haversine(userCoords, creatorCoords);
-//   //             const isOutside = distance > radius;
-              
-//   //             const userId = sock.data.userId;
-//   //             // const wasOutside = await redis.hget(geofenceKey, userId);
-              
-//   //             // if (isOutside && !wasOutside) {
-//   //             //   // User is now outside
-//   //             //   await redis.hset(geofenceKey, userId, "1");
-//   //             //   io.to(roomCode).emit("geofence-update", {
-//   //             //     userId,
-//   //             //     socketId,
-//   //             //     isOutside: true,
-//   //             //     distance: Math.round(distance),
-//   //             //   });
-//   //             //   io.to(roomCode).emit("anomaly-alert", {
-//   //             //     socketId,
-//   //             //     username: sock.data.username,
-//   //             //     type: "geofence",
-//   //             //     distance: Math.round(distance),
-//   //             //   });
-//   //             //   io.to(roomCode).emit("room-message", {
-//   //             //     from: "System",
-//   //             //     type: "warning",
-//   //             //     content: `⚠️ ${sock.data.username} is ${Math.round(distance)}m away from the group leader!`,
-//   //             //     timestamp: Date.now(),
-//   //             //   });
-//   //             // } else if (!isOutside && wasOutside) {
-//   //             //   // User is now inside
-//   //             //   await redis.hdel(geofenceKey, userId);
-//   //             //   io.to(roomCode).emit("geofence-update", {
-//   //             //     userId,
-//   //             //     socketId,
-//   //             //     isOutside: false,
-//   //             //   });
-//   //             //   io.to(roomCode).emit("room-message", {
-//   //             //     from: "System",
-//   //             //     type: "info",
-//   //             //     content: `✅ ${sock.data.username} is back inside the group range.`,
-//   //             //     timestamp: Date.now(),
-//   //             //   });
-//   //             // }
-
-
-//   // const previousStatus = await redis.hget(geofenceKey, userId);
-//   // const wasOutside = previousStatus === "1";
-
-//   // const username = sock.data.username || "A trip member";
-//   // const roundedDistance = Math.round(distance);
-
-//   // // Only emit an event when the member's status changes.
-//   // if (isOutside !== wasOutside) {
-//   //   if (isOutside) {
-//   //     await redis.hset(geofenceKey, userId, "1");
-//   //   } else {
-//   //     await redis.hdel(geofenceKey, userId);
-//   //   }
-
-//   //   io.to(roomCode).emit("geofence-update", {
-//   //     userId,
-//   //     socketId,
-//   //     username,
-//   //     isOutside,
-//   //     distance: roundedDistance,
-//   //     radius,
-//   //   });
-
-//   //   if (isOutside) {
-//   //     io.to(roomCode).emit("anomaly-alert", {
-//   //       socketId,
-//   //       username,
-//   //       type: "geofence",
-//   //       distance: roundedDistance,
-//   //       radius,
-//   //     });
-
-//   //     io.to(roomCode).emit("room-message", {
-//   //       from: "System",
-//   //       type: "warning",
-//   //       content: `⚠️ ${username} is ${roundedDistance}m from the trip creator, outside the ${radius}m safety radius!`,
-//   //       timestamp: Date.now(),
-//   //     });
-//   //   } else {
-//   //     io.to(roomCode).emit("room-message", {
-//   //       from: "System",
-//   //       type: "info",
-//   //       content: `✅ ${username} has returned inside the ${radius}m safety radius.`,
-//   //       timestamp: Date.now(),
-//   //     });
-//   //   }
-//   // } else {
-//   //   // Keep the UI updated without repeating warning messages.
-//   //   io.to(roomCode).emit("geofence-update", {
-//   //     userId,
-//   //     socketId,
-//   //     username,
-//   //     isOutside,
-//   //     distance: roundedDistance,
-//   //     radius,
-//   //   });
-//   // }
-
-
-//   // // ✅ OPTIONAL: only show warning when going outside
-//   // if (isOutside) {
-//   //   io.to(roomCode).emit("anomaly-alert", {
-//   //     socketId,
-//   //     username: sock.data.username,
-//   //     type: "geofence",
-//   //     distance: Math.round(distance),
-//   //   });
-
-//   //   io.to(roomCode).emit("room-message", {
-//   //     from: "System",
-//   //     type: "warning",
-//   //     content: `⚠️ ${sock.data.username} is ${Math.round(distance)}m away from the group leader!`,
-//   //     timestamp: Date.now(),
-//   //   });
-//   // } else {
-//   //   io.to(roomCode).emit("room-message", {
-//   //     from: "System",
-//   //     type: "info",
-//   //     content: `✅ ${sock.data.username} is inside the group range.`,
-//   //     timestamp: Date.now(),
-//   //   });
-//   // }
-//   //           } catch (err) {
-//   //             console.error(`Error re-evaluating geofence for ${socketId}:`, err);
-//   //           }
-//   //         }
-//   //       }
-//   //     }
-
-//   //     // Broadcast the radius update to all users in the room (except sender)
-//   //     io.to(roomCode).emit("geofence-radius-update", { radius });
-
-//   //     console.log(`📏 Geofence radius updated to ${radius}m by ${username} in room ${roomCode}`);
-//   //   });
-
-// socket.on("geofence-radius-update", async ({ roomCode, radius }) => {
-//   try {
-//     const { userId, username, isCreator } = socket.data;
-
-//     // Validate request
-//     if (
-//       !roomCode ||
-//       !userId ||
-//       typeof radius !== "number" ||
-//       !Number.isFinite(radius) ||
-//       radius <= 0
-//     ) {
-//       return;
-//     }
-
-//     // Only the trip creator can change the geofence radius
-//     if (!isCreator) return;
-
-//     const radiusKey = `room:${roomCode}:geofence:radius`;
-//     const locationsKey = `room:${roomCode}:locations`;
-//     const geofenceKey = GEOFENCE_KEY(roomCode);
-
-//     // Save radius in Redis
-//     await redis.set(radiusKey, String(radius));
-
-//     // Restore creator center from Redis if it isn't in memory
-//     let creatorCoords = roomCreators[roomCode]?.coords ?? null;
-
-//     if (!creatorCoords) {
-//       const centerRaw = await redis.get(
-//         GEOFENCE_CENTER_KEY(roomCode)
-//       );
-
-//       if (centerRaw) {
-//         try {
-//           creatorCoords = JSON.parse(centerRaw);
-//         } catch (error) {
-//           console.error("Invalid saved geofence center:", error);
-//         }
-//       }
-//     }
-
-//     // Update in-memory creator state
-//     if (!roomCreators[roomCode]) {
-//       roomCreators[roomCode] = {
-//         userId,
-//         socketId: socket.id,
-//         coords: creatorCoords,
-//         radius,
-//       };
-//     } else {
-//       roomCreators[roomCode].radius = radius;
-//       roomCreators[roomCode].coords = creatorCoords;
-//     }
-
-//     // Broadcast the latest radius and center
-//     io.to(roomCode).emit("geofence-state-update", {
-//       center: creatorCoords,
-//       radius,
-//     });
-
-//     // Recalculate member status if the creator's location is available
-//     if (creatorCoords) {
-//       const roomSockets =
-//         io.sockets.adapter.rooms.get(roomCode);
-
-//       if (roomSockets) {
-//         for (const socketId of roomSockets) {
-//           const sock = io.sockets.sockets.get(socketId);
-
-//           if (!sock || sock.data.isCreator || !sock.data.userId) {
-//             continue;
-//           }
-
-//           try {
-//             const userLocRaw = await redis.hget(
-//               locationsKey,
-//               socketId
-//             );
-
-//             if (!userLocRaw) continue;
-
-//             const userCoords = JSON.parse(userLocRaw);
-//             const distance = haversine(userCoords, creatorCoords);
-
-//             if (!Number.isFinite(distance)) continue;
-
-//             const memberId = sock.data.userId;
-//             const memberName =
-//               sock.data.username || "A trip member";
-
-//             const isOutside = distance > radius;
-
-//             const previousStatus = await redis.hget(
-//               geofenceKey,
-//               memberId
-//             );
-
-//             const wasOutside = previousStatus === "1";
-//             const roundedDistance = Math.round(distance);
-
-//             // Update stored status only when it changes
-//             if (isOutside !== wasOutside) {
-//               if (isOutside) {
-//                 await redis.hset(
-//                   geofenceKey,
-//                   memberId,
-//                   "1"
-//                 );
-//               } else {
-//                 await redis.hdel(
-//                   geofenceKey,
-//                   memberId
-//                 );
-//               }
-
-//               io.to(roomCode).emit("geofence-update", {
-//                 userId: memberId,
-//                 socketId,
-//                 username: memberName,
-//                 isOutside,
-//                 distance: roundedDistance,
-//                 radius,
-//               });
-
-//               // Emit warnings only when a member goes outside
-//               if (isOutside) {
-//                 io.to(roomCode).emit("anomaly-alert", {
-//                   socketId,
-//                   username: memberName,
-//                   type: "geofence",
-//                   distance: roundedDistance,
-//                   radius,
-//                 });
-
-//                 io.to(roomCode).emit("room-message", {
-//                   from: "System",
-//                   type: "warning",
-//                   content:
-//                     `⚠️ ${memberName} is ${roundedDistance}m ` +
-//                     `from the trip creator, outside the ${radius}m safety radius!`,
-//                   timestamp: Date.now(),
-//                 });
-//               } else {
-//                 io.to(roomCode).emit("room-message", {
-//                   from: "System",
-//                   type: "info",
-//                   content:
-//                     `✅ ${memberName} has returned inside ` +
-//                     `the ${radius}m safety radius.`,
-//                   timestamp: Date.now(),
-//                 });
-//               }
-//             } else {
-//               // Refresh UI status without repeating alert messages
-//               io.to(roomCode).emit("geofence-update", {
-//                 userId: memberId,
-//                 socketId,
-//                 username: memberName,
-//                 isOutside,
-//                 distance: roundedDistance,
-//                 radius,
-//               });
-//             }
-//           } catch (error) {
-//             console.error(
-//               `Error re-evaluating geofence for ${socketId}:`,
-//               error
-//             );
-//           }
-//         }
-//       }
-//     }
-
-//     // Notify all room members of the new radius
-//     io.to(roomCode).emit("geofence-radius-update", {
-//       radius,
-//     });
-
-//     console.log(
-//       `📏 Geofence radius updated to ${radius}m by ${username} in room ${roomCode}`
-//     );
-//   } catch (error) {
-//     console.error("Geofence radius update failed:", error);
-//   }
-// });
-
-
-
-
-//     socket.on("geofence-state-sync", async ({ roomCode, center, radius }) => {
-//       const { userId, username, isCreator } = socket.data;
-//       if (!roomCode || !userId || typeof radius !== "number") return;
-
-//       if (!isCreator) {
-//         return;
-//       }
-
-//       const radiusKey = `room:${roomCode}:geofence:radius`;
-//       await redis.set(radiusKey, radius.toString());
-//       if (center) {
-//         await redis.set(GEOFENCE_CENTER_KEY(roomCode), JSON.stringify(center));
-//       }
-
-//       if (!roomCreators[roomCode]) {
-//         roomCreators[roomCode] = {
-//           userId,
-//           socketId: socket.id,
-//           coords: center || null,
-//           radius,
-//         };
-//       } else {
-//         roomCreators[roomCode].socketId = socket.id;
-//         roomCreators[roomCode].radius = radius;
-//         if (center) {
-//           roomCreators[roomCode].coords = center;
-//         }
-//       }
-
-//       io.to(roomCode).emit("geofence-state-update", {
-//         center: center || roomCreators[roomCode].coords || null,
-//         radius,
-//       });
-
-//       console.log(`📡 Geofence state synced by ${username} in room ${roomCode}: ${radius}m`);
-//     });
-
-//     socket.on("get-geofence-state", async ({ roomCode }) => {
-//       if (!roomCode) return;
-
-//       const [radiusRaw, centerRaw] = await Promise.all([
-//         redis.get(`room:${roomCode}:geofence:radius`),
-//         redis.get(GEOFENCE_CENTER_KEY(roomCode)),
-//       ]);
-
-//       const radius = radiusRaw ? parseInt(radiusRaw, 10) : roomCreators[roomCode]?.radius || 300;
-//       const center = centerRaw
-//         ? JSON.parse(centerRaw)
-//         : roomCreators[roomCode]?.coords || null;
-
-//       socket.emit("geofence-state-update", { center, radius });
-//     });
-
-//     socket.on("chat-message", async ({ roomCode, message }) => {
-//     if (!roomCode || !message?.content) return;
-
-//     const chatMessage = {
-//       id: crypto.randomUUID(),
-//       sender: socket.data.username,
-//       senderId: socket.data.userId,
-//       content: message.content,
-//       type: message.type || "text",
-//       timestamp: Date.now(),
-//     };
-
-//     // 🔹 Store message in Redis
-//     const chatKey = `room:${roomCode}:chat:messages`;
-//     const chatPipe = redis.pipeline();
-//     chatPipe.rpush(chatKey, JSON.stringify(chatMessage));
-//     if (CHAT_HISTORY_LIMIT > 0) {
-//       chatPipe.ltrim(chatKey, -CHAT_HISTORY_LIMIT, -1);
-//     }
-//     if (CHAT_TTL_SEC > 0) {
-//       chatPipe.expire(chatKey, CHAT_TTL_SEC);
-//     }
-//     await chatPipe.exec();
-
-//     // 🔹 Increase unread count for others (single Redis command)
-//     const unreadPairs = await redis.incrUnread(
-//       `room:${roomCode}:chat:users`,
-//       chatMessage.senderId,
-//       `room:${roomCode}:chat:unread:`,
-//       UNREAD_TTL_SEC
-//     );
-//     for (let i = 0; i < unreadPairs.length; i += 2) {
-//       const uid = unreadPairs[i];
-//       const newCount = Number(unreadPairs[i + 1]);
-//       const targetSocket = userSocketMap.get(uid);
-//       if (targetSocket) {
-//         io.to(targetSocket).emit("unread-count", newCount);
-//       }
-//     }
-
-//     // 🔹 Emit clean chat event
-//     io.to(roomCode).emit("chat-message", chatMessage);
-//   });
-
-
-//     socket.on("clear-sos", ({ roomCode }) => {
-//       if (!roomCode || !socket.data.username) return;
-
-//       const { userId, username } = socket.data;
-//       if (userId) {
-//         const clearPipe = redis.pipeline();
-//         applySosState(clearPipe, roomCode, userId, false);
-//         clearPipe.exec().catch(() => {});
-//       }
-
-//       io.to(roomCode).emit("user-sos-cleared", {
-//         socketId: socket.id,
-//         username: socket.data.username,
-//         userId: socket.data.userId,
-//       });
-
-//       console.log(
-//         `✅ SOS cleared for ${socket.data.username} in room ${roomCode}`
-//       );
-//     });
-
-//     const HAZARD_TTL = 5 * 60 * 1000; // 5 minutes
-//     socket.on("add-hazard", (data) => {
-//       console.log("[Server] Received hazard:", data);
-//       const roomId = data.roomId;
-
-//       socket.to(roomId).emit("hazard-added", data);
-//       console.log(`[Server] Broadcasted hazard to room ${roomId}`);
-
-//       io.in(roomId).emit("room-message", {
-//         from: socket.id,
-//         message: {
-//           type: "hazard",
-//           content: `🚨 ${data.userName} reported ${data.type}`,
-//           sender: data.userName,
-//           lat: data.lat,
-//           lon: data.lon,
-//           timestamp: Date.now(),
-//         },
-//       });
-//       console.log("[Server] Sent hazard room-message");
-//       setTimeout(() => {
-//     io.in(roomId).emit("hazard-cleared", {
-//       hazardId: data.id,
-//       userName: data.userName,
-//     });
-
-//     io.in(roomId).emit("room-message", {
-//       from: "System",
-//       type: "info",
-//       content: `✅ Hazard reported by ${data.userName} is now cleared.`,
-//       timestamp: Date.now(),
-//     });
-//   }, HAZARD_TTL);
-//     });
-
-//     socket.on("disconnect", async () => {
-//       const { roomCode, username, userId } = socket.data || {};
-//       if (!roomCode || !userId) return;
-
-//       // 🔹 Mark user offline in Redis (batched)
-//       const disconnectPipe = redis.pipeline();
-//       disconnectPipe.set(`room:${roomCode}:user:${userId}:status`, "offline");
-
-//       // 🔹 Notify others (for faded / disconnected icon)
-//       socket.to(roomCode).emit("user-status", {
-//         userId,
-//         status: "offline",
-//       });
-
-//       console.log(
-//         `❌ ${username} (${userId}) disconnected from room ${roomCode}`
-//       );
-
-//       // 🔹 Cleanup server state
-//       userSocketMap.delete(userId);
-//       disconnectPipe.srem(`room:${roomCode}:chat:users`, userId);
-
-//       // 🔹 Clear pending stationary confirmation (IMPORTANT)
-//       if (pendingConfirmations[roomCode]?.[userId]) {
-//         clearTimeout(pendingConfirmations[roomCode][userId]);
-//         delete pendingConfirmations[roomCode][userId];
-//       }
-    
-
-
-//       if (roomCreators[roomCode]?.userId === userId) {
-//         delete roomCreators[roomCode];
-//         console.log(`👑 Room creator left room ${roomCode}`);
-//       }
-//       disconnectPipe.set(`room:${roomCode}:user:${userId}:stationary`, "false");
-
-//       // 🔹 Notify room user left
-//       io.to(roomCode).emit("user-left", {
-//         socketId: socket.id,
-//         username,
-//       });
-
-//       // 🔹 Update room user list
-//       const users = [...(io.sockets.adapter.rooms.get(roomCode) || [])].map(
-//         (socketId) => ({
-//           socketId,
-//           username: io.sockets.sockets.get(socketId)?.data.username,
-//         })
-//       );
-
-//       io.to(roomCode).emit("room-users", users);
-//       await disconnectPipe.exec();
-//     });
-//   });
-
-//   (async () => {
-//     try {
-//       await redis.ping();
-//       console.log("🧪 Redis ping successful");
-//     } catch (err) {
-//       console.error("❌ Redis ping failed:", err);
-//     }
-//   })();
-
-//   server.listen(PORT, () => {
-//     console.log(`🚀 Server running on port ${PORT}`);
-//   });
-
-
-
-
 
   import express from "express";
 import http from "http";
@@ -1470,6 +12,23 @@ import orsRoutes from "./routes/orsRoutes.js";
 import Room from "./models/Room.js";
 import redis from "./utils/redis.js";
 import crypto from "crypto";
+import {
+  installSocketAuth,
+} from "./middlewares/socketAuth.js";
+import {
+  createPresence,
+} from "./services/presence.service.js";
+import {
+  getGeofenceConfig,
+  getRoomGeofenceState,
+  processMemberGeofence,
+  updateGeofenceRadius,
+  getFenceBatch,
+} from "./services/geofence-state.service.js";
+
+import {
+  isValidRadius,
+} from "./services/geofence.service.js";
 
 // Redis Lua helpers to reduce command count (Upstash-friendly)
 redis.defineCommand("setSosState", {
@@ -1558,14 +117,141 @@ app.set("io", io);
 const PORT = process.env.PORT || 5000;
 
 const userSocketMap = new Map();
-const roomCreators = {};
+
 const ALERT_COOLDOWN = 30000;
 
-const GEOFENCE_KEY = (roomCode) =>
-  `room:${roomCode}:geofence`;
+// ==========================================
+// ROOM PRESENCE MANAGERS
+// ==========================================
 
-const GEOFENCE_CENTER_KEY = (roomCode) =>
-  `room:${roomCode}:geofence:center`;
+const presenceManagers = new Map();
+
+// ==========================================
+// GET OR CREATE ROOM PRESENCE MANAGER
+// ==========================================
+
+function acquirePresenceManager(
+  roomCode,
+  originalLeaderId
+) {
+  let entry = presenceManagers.get(roomCode);
+
+  if (!entry) {
+    entry = {
+  presence: createPresence(
+  io,
+  roomCode,
+  String(originalLeaderId),
+
+  // Leadership became active
+  (status) => {
+
+    const presence =
+      getPresenceManager(roomCode);
+
+    if (
+      !presence ||
+      presence !== entry?.presence ||
+      !presence.canEvaluateGeofence()
+    ) {
+      return;
+    }
+
+    const currentStatus =
+      presence.getStatus();
+
+    // Ignore outdated leadership callbacks
+    if (
+      currentStatus.leaderId !== status.leaderId
+    ) {
+      return;
+    }
+
+    console.log(
+      `🔄 Scheduling geofence evaluation ` +
+      `after leadership activation in ${roomCode}`
+    );
+
+    // Re-evaluate every eligible member
+    scheduleGeofence(
+      roomCode,
+      presence
+    );
+  }
+),
+
+      refs: 0,
+
+      cleanupTimer: null,
+    };
+
+    presenceManagers.set(roomCode, entry);
+
+    console.log(
+      `✅ Presence manager created for ${roomCode}`
+    );
+  }
+
+  // Cancel scheduled cleanup if someone rejoins
+  clearTimeout(entry.cleanupTimer);
+
+  entry.refs++;
+
+  return entry;
+}
+
+// ==========================================
+// RELEASE UNUSED PRESENCE MANAGER
+// ==========================================
+
+function releasePresenceManager(
+  roomCode,
+  entry
+) {
+  entry.refs--;
+
+  // Other members are still connected
+  if (entry.refs !== 0) {
+    return;
+  }
+
+  // Wait for possible reconnection
+  entry.cleanupTimer = setTimeout(() => {
+    if (
+      entry.refs !== 0 ||
+      presenceManagers.get(roomCode) !== entry
+    ) {
+      return;
+    }
+
+    presenceManagers.delete(roomCode);
+
+    entry.presence.destroy().catch((error) => {
+      console.error(
+        "Presence cleanup failed:",
+        error.message
+      );
+    });
+
+    console.log(
+      `🧹 Presence manager removed for ${roomCode}`
+    );
+  }, 60000);
+
+  entry.cleanupTimer.unref?.();
+}
+
+// ==========================================
+// GET EXISTING PRESENCE MANAGER
+// ==========================================
+
+function getPresenceManager(roomCode) {
+  return (
+    presenceManagers.get(roomCode)?.presence ??
+    null
+  );
+}
+
 
 const SOS_SET_KEY = (roomCode) =>
   `room:${roomCode}:sos:users`;
@@ -1686,17 +372,48 @@ setInterval(async () => {
         userId,
         stationaryKey,
       } = playerKeys[i];
+const last = Number(
+  results[i * 2]?.[1]
+);
 
-      const last = parseInt(results[i * 2], 10);
-      const alreadyStationary = results[i * 2 + 1];
+const alreadyStationary =
+  results[i * 2 + 1]?.[1];
 
-      if (!last || now - last < STATIONARY_THRESHOLD) continue;
-      if (alreadyStationary === "true") continue;
+     // Ignore missing movement timestamps
+if (!last) continue;
 
-      toStationary.push(stationaryKey);
+// Ignore users who recently moved
+if (now - last < STATIONARY_THRESHOLD) {
+  continue;
+}
 
-      const sock = io.sockets.sockets.get(socketId);
-      if (!sock) continue;
+// Ignore already stationary users
+if (alreadyStationary === "true") {
+  continue;
+}
+
+// Ignore existing confirmation requests
+if (pendingConfirmations[roomCode]?.[userId]) {
+  continue;
+}
+
+// Verify socket availability
+const sock = io.sockets.sockets.get(socketId);
+
+if (!sock) continue;
+
+// Verify recent GPS availability
+const latestLocation =
+  lastLocationUpdate.get(socketId);
+
+if (
+  !latestLocation ||
+  now - latestLocation.ts > 30000
+) {
+  continue;
+}
+
+toStationary.push(stationaryKey);
 
       const username = sock.data?.username || "Unknown";
 
@@ -1744,6 +461,23 @@ setInterval(async () => {
       pendingConfirmations[roomCode][userId] = setTimeout(
         async () => {
           const stillStationary = await redis.get(stationaryKey);
+          const latestLocation =
+  lastLocationUpdate.get(socketId);
+
+const currentSocketId =
+  userSocketMap.get(userId);
+
+if (
+  currentSocketId !== socketId ||
+  !latestLocation ||
+  Date.now() - latestLocation.ts > 30000
+) {
+  await redis.set(stationaryKey, "false");
+
+  delete pendingConfirmations[roomCode][userId];
+
+  return;
+}
 
           if (stillStationary !== "true") {
             delete pendingConfirmations[roomCode][userId];
@@ -1754,6 +488,13 @@ setInterval(async () => {
             return;
           }
 
+          if (process.env.ENABLE_AUTO_SOS !== "true") {
+  await redis.set(stationaryKey, "false");
+
+  delete pendingConfirmations[roomCode][userId];
+
+  return;
+}
           const sosPipe = redis.pipeline();
           applySosState(sosPipe, roomCode, userId, true);
           await sosPipe.exec();
@@ -1802,64 +543,635 @@ setInterval(async () => {
   }
 }, 30 * 1000);
 
+
+// ==========================================
+// GEOFENCE CONFIGURATION BROADCAST
+// ==========================================
+
+const broadcastFenceVersions = new WeakMap();
+
+function broadcastGeofenceReset(
+  roomCode,
+  presence,
+  config
+) {
+  if (
+    !presence ||
+    !config ||
+    getPresenceManager(roomCode) !== presence
+  ) {
+    return false;
+  }
+
+  const previousVersion =
+    broadcastFenceVersions.get(presence);
+
+  // Prevent duplicate or outdated resets
+  if (
+    previousVersion !== undefined &&
+    config.version <= previousVersion
+  ) {
+    return false;
+  }
+
+  const leadership = presence.getStatus();
+
+  // Verify current leadership
+  if (
+    leadership.leaderId !== config.leaderId
+  ) {
+    return false;
+  }
+
+  broadcastFenceVersions.set(
+    presence,
+    config.version
+  );
+
+  const center =
+    presence.getLeaderLocation();
+
+  io.to(roomCode).emit("geofence-reset", {
+    roomCode,
+
+    version: config.version,
+
+    radius: config.radius,
+
+    leaderId: config.leaderId,
+
+    isTemporary: leadership.isTemporary,
+
+    phase: leadership.phase,
+
+    center: center
+      ? {
+          lat: center.lat,
+          lng: center.lng,
+        }
+      : null,
+
+    timestamp: Date.now(),
+  });
+
+  console.log(
+    "🔄 Geofence configuration synchronized:",
+    {
+      roomCode,
+      version: config.version,
+      leaderId: config.leaderId,
+      radius: config.radius,
+    }
+  );
+
+  return true;
+}
+
+
+const fenceQueues = new WeakMap();
+
+function scheduleGeofence(
+  roomCode,
+  presence,
+  userId = null
+) {
+  // Ignore expired room sessions
+  if (
+    !presence ||
+    getPresenceManager(roomCode) !== presence
+  ) {
+    return;
+  }
+
+  let queue = fenceQueues.get(presence);
+
+  // Initialize queue for this room
+  if (!queue) {
+    queue = {
+      running: false,
+      all: false,
+      ids: new Set(),
+    };
+
+    fenceQueues.set(presence, queue);
+  }
+
+  const leaderId =
+    presence.getStatus().leaderId;
+
+  // Leader movement or radius change
+  // requires checking all members.
+  if (
+    userId == null ||
+    String(userId) === String(leaderId)
+  ) {
+    queue.all = true;
+
+    // Individual pending checks are now redundant
+    queue.ids.clear();
+
+  } else if (!queue.all) {
+
+    // Store unique pending member IDs
+    queue.ids.add(String(userId));
+  }
+
+  // Another evaluation is already running
+  if (queue.running) {
+    return;
+  }
+
+  queue.running = true;
+
+  // ==========================================
+  // PROCESS PENDING EVALUATIONS
+  // ==========================================
+
+  async function drain() {
+    try {
+      while (
+        queue.all ||
+        queue.ids.size > 0
+      ) {
+
+        // Stop if room manager was replaced
+        if (
+          getPresenceManager(roomCode) !== presence
+        ) {
+          break;
+        }
+
+        const id = queue.all
+          ? null
+          : queue.ids.values().next().value;
+
+        queue.all = false;
+
+        queue.ids.delete(id);
+
+        try {
+          await evaluateRoomGeofence(
+            roomCode,
+            id
+          );
+
+        } catch (error) {
+          console.error(
+            "Geofence evaluation failed:",
+            roomCode,
+            error
+          );
+        }
+      }
+
+    } finally {
+
+      // Remove completed room queue
+      fenceQueues.delete(presence);
+    }
+  }
+
+  // Run independently from the GPS handler
+  void drain().catch((error) => {
+    console.error(
+      "Geofence queue failed:",
+      roomCode,
+      error
+    );
+  });
+}
+
+// ==========================================
+// REAL-TIME GEOFENCE EVALUATION
+// ==========================================
+
+async function evaluateRoomGeofence(
+  roomCode,
+  updatedUserId = null
+) {
+  const presence = getPresenceManager(roomCode);
+
+  if (!presence || !presence.canEvaluateGeofence()) {
+    return;
+  }
+
+  const config = await getGeofenceConfig(roomCode);
+
+  if (!config?.leaderId) return;
+
+  const { leaderId, radius, version } = config;
+
+  const status = presence.getStatus();
+
+  if (
+    !presence.canEvaluateGeofence() ||
+    String(status.leaderId) !== String(leaderId)
+  ) {
+    return;
+  }
+
+ const center = presence.getLeaderLocation();
+
+if (!center) return;
+
+// Synchronize configuration before
+// broadcasting new member statuses
+broadcastGeofenceReset(
+  roomCode,
+  presence,
+  config
+);
+
+const onlineMembers = presence.getOnlineMembers();
+
+  const leaderMoved =
+    updatedUserId === null ||
+    String(updatedUserId) === String(leaderId);
+
+  // Update the shared geofence circle
+  if (leaderMoved) {
+    io.to(roomCode).emit("geofence-state-update", {
+      roomCode,
+      leaderId,
+      radius,
+      version,
+      center: {
+        lat: center.lat,
+        lng: center.lng,
+      },
+    });
+  }
+
+  const membersToCheck = [...onlineMembers.entries()]
+    .filter(([memberId]) => {
+      // Leader is always the center
+      if (String(memberId) === String(leaderId)) {
+        return false;
+      }
+
+      // Leader moved → check everyone
+      // Member moved → check only that member
+      return (
+        leaderMoved ||
+        String(memberId) === String(updatedUserId)
+      );
+    });
+
+if (!membersToCheck.length) return;
+
+// ==========================================
+// BATCH FETCH MEMBER STATES
+// ==========================================
+
+const memberIds = membersToCheck.map(
+  ([memberId]) => memberId
+);
+
+const batchStates = await getFenceBatch(
+  roomCode,
+  memberIds
+);
+
+// Verify presence after Redis operation
+if (
+  getPresenceManager(roomCode) !== presence ||
+  !presence.canEvaluateGeofence() ||
+  presence.getStatus().leaderId !== leaderId
+) {
+  return;
+}
+
+// ==========================================
+// PROCESS MEMBER STATES
+// ==========================================
+
+const results = await Promise.allSettled(
+  membersToCheck.map(
+    async ([memberId, location]) => {
+
+      const initialRead =
+        batchStates.get(memberId) ?? null;
+
+      const result = await processMemberGeofence(
+        roomCode,
+
+        memberId,
+
+        {
+          ...center,
+          userId: leaderId,
+        },
+
+        {
+          ...location,
+          userId: memberId,
+        },
+
+        version,
+
+        initialRead
+      );
+
+      return {
+        memberId,
+        result,
+      };
+    }
+  )
+); 
+
+
+
+  // Leadership or radius may have changed
+  // while Redis operations were running.
+  const latestConfig = await getGeofenceConfig(roomCode);
+
+  if (
+    getPresenceManager(roomCode) !== presence ||
+    !presence.canEvaluateGeofence() ||
+    !latestConfig ||
+    latestConfig.version !== version ||
+    String(latestConfig.leaderId) !== String(leaderId) ||
+    String(presence.getStatus().leaderId) !== String(leaderId)
+  ) {
+    return;
+  }
+
+  for (const entry of results) {
+    if (entry.status === "rejected") {
+      console.error(
+        "Member geofence evaluation failed:",
+        entry.reason
+      );
+      continue;
+    }
+
+    const { memberId, result } = entry.value;
+
+    if (!result) continue;
+
+    const socketId = userSocketMap.get(memberId);
+
+    const memberSocket =
+      io.sockets.sockets.get(socketId);
+
+    if (
+      !memberSocket ||
+      memberSocket.data.roomCode !== roomCode ||
+      String(memberSocket.data.userId) !== String(memberId)
+    ) {
+      continue;
+    }
+
+    const username =
+      memberSocket.data.username || "Trip member";
+
+    const payload = {
+      roomCode,
+      userId: memberId,
+      socketId,
+      username,
+      leaderId,
+      version,
+      seq: result.state.seq,
+      isOutside: result.state.isOutside,
+      distance: Math.round(result.distance),
+      radius,
+      exceededBy: Math.round(
+        Math.max(0, result.distance - radius)
+      ),
+      timestamp: Date.now(),
+    };
+
+    // Update member marker status
+    io.to(roomCode).emit("geofence-update", payload);
+
+    // MEMBER EXITED
+    if (result.event === "EXIT") {
+      const message =
+        `⚠️ ${username} is ${payload.exceededBy} m ` +
+        `outside the geofence.`;
+
+      io.to(roomCode).emit("anomaly-alert", {
+        ...payload,
+        type: "geofence",
+        event: "EXIT",
+        message,
+      });
+
+      io.to(roomCode).emit("room-message", {
+        from: "System",
+        type: "warning",
+        content: message,
+        timestamp: Date.now(),
+      });
+
+      console.log(
+        `⚠️ GEOFENCE EXIT | ${roomCode} | ${username}`
+      );
+    }
+
+    // MEMBER RETURNED
+    if (result.event === "RETURN") {
+      const message =
+        `✅ ${username} is back inside the geofence.`;
+
+      io.to(roomCode).emit("anomaly-alert", {
+        ...payload,
+        type: "geofence",
+        event: "RETURN",
+        message,
+      });
+
+      io.to(roomCode).emit("room-message", {
+        from: "System",
+        type: "info",
+        content: message,
+        timestamp: Date.now(),
+      });
+
+      console.log(
+        `✅ GEOFENCE RETURN | ${roomCode} | ${username}`
+      );
+    }
+  }
+}
+
+// ==========================================
+// SEND CURRENT GEOFENCE SNAPSHOT
+// ==========================================
+
+async function sendGeofenceSnapshot(
+  socket,
+  roomCode
+) {
+  const presence = getPresenceManager(roomCode);
+
+  if (!presence) return;
+
+  // Fetch shared geofence state from Redis
+  const snapshot = await getRoomGeofenceState(
+    roomCode
+  );
+
+  // Verify socket is still valid
+  if (
+    !socket.connected ||
+    socket.data.roomCode !== roomCode ||
+    userSocketMap.get(socket.data.userId) !== socket.id ||
+    getPresenceManager(roomCode) !== presence
+  ) {
+    return;
+  }
+
+  const config = snapshot?.config;
+
+  if (!config) return;
+
+  const leadership = presence.getStatus();
+
+  // Prevent outdated leadership information
+  if (
+    String(leadership.leaderId) !==
+    String(config.leaderId)
+  ) {
+    return;
+  }
+
+  const center = presence.getLeaderLocation();
+
+  const memberStates = {};
+  const memberSequences = {};
+
+  // Prepare member geofence status
+  for (const [memberId, state] of Object.entries(
+    snapshot.members || {}
+  )) {
+    // Leader is the center of the geofence
+    if (
+      String(memberId) === String(config.leaderId)
+    ) {
+      continue;
+    }
+
+    memberStates[memberId] = state.isOutside
+      ? "outside"
+      : "inside";
+
+    memberSequences[memberId] = state.seq ?? 0;
+  }
+
+  // Send existing member statuses
+socket.emit("geofence-init", {
+  roomCode,
+
+  version: config.version,
+
+  leaderId: config.leaderId,
+
+  radius: config.radius,
+
+  members: memberStates,
+
+  sequences: memberSequences,
+});
+
+  // Send current radius
+  socket.emit("geofence-radius-update", {
+    roomCode,
+    radius: config.radius,
+    leaderId: config.leaderId,
+    version: config.version,
+  });
+
+  // Send shared geofence circle
+  socket.emit("geofence-state-update", {
+    roomCode,
+
+    leaderId: config.leaderId,
+
+    radius: config.radius,
+
+    version: config.version,
+
+    phase: leadership.phase,
+
+    center: center
+      ? {
+          lat: center.lat,
+          lng: center.lng,
+        }
+      : null,
+  });
+}
+
 // SOCKET HANDLERS
 io.on("connection", (socket) => {
   console.log(`🔌 New client connected: ${socket.id}`);
 
+  // Authenticate incoming socket events
+  installSocketAuth(socket);
+
     socket.on("join-room", async ({ roomCode, username, userId }) => {
-    const joinPipe = redis.pipeline();
-
-    joinPipe.sadd(`room:${roomCode}:chat:users`, userId);
-    joinPipe.hgetall(GEOFENCE_KEY(roomCode));
-    joinPipe.smembers(SOS_SET_KEY(roomCode));
-    joinPipe.get(SOS_INIT_KEY(roomCode));
-    joinPipe.get(GEOFENCE_CENTER_KEY(roomCode));
-
-    const joinResults = await joinPipe.exec();
-    const geofenceState = joinResults[1]?.[1] || {};
-
-    socket.emit("geofence-init", geofenceState);
-
-    const radiusKey = `room:${roomCode}:geofence:radius`;
-    const currentRadius = await redis.get(radiusKey);
-    const parsedRadius = Number.parseInt(currentRadius ?? "", 10);
-    const creator = roomCreators[roomCode];
-
-    const radius =
-      Number.isFinite(parsedRadius) && parsedRadius > 0
-        ? parsedRadius
-        : creator?.radius ?? 300;
-
-    if (currentRadius) {
-      socket.emit("geofence-radius-update", { radius });
-    }
-
-    const storedCenterRaw = joinResults[4]?.[1];
-    let storedCenter = null;
-
-    if (storedCenterRaw) {
       try {
-        storedCenter = JSON.parse(storedCenterRaw);
-      } catch (error) {
-        console.error("Invalid saved geofence center:", error);
-      }
-    }
+  // Fetch original room creator
+  const room = await Room.findOne({
+    code: roomCode,
+    members: userId,
+  }).select("createdBy");
 
-    const center = storedCenter ?? creator?.coords ?? null;
+  if (!room) {
+    throw new Error(
+      "Room not found or membership unavailable."
+    );
+  }
 
-    if (center) {
-      socket.emit("geofence-state-update", {
-        center,
-        radius,
-      });
-    }
+  if (!socket.connected) {
+    return;
+  }
 
-    let sosUserIds = joinResults[2]?.[1] || [];
+  const originalLeaderId =
+    room.createdBy.toString();
+   // ==========================================
+// LOAD CHAT AND SOS INFORMATION
+// ==========================================
+
+const joinPipe = redis.pipeline();
+
+// Register chat participant
+joinPipe.sadd(
+  `room:${roomCode}:chat:users`,
+  userId
+);
+
+// Fetch active SOS users
+joinPipe.smembers(
+  SOS_SET_KEY(roomCode)
+);
+
+// Check SOS initialization
+joinPipe.get(
+  SOS_INIT_KEY(roomCode)
+);
+
+const joinResults = await joinPipe.exec();
+
+if (!joinResults) {
+  throw new Error("Failed to load room information.");
+}
+
+for (const [error] of joinResults) {
+  if (error) {
+    throw error;
+  }
+}
+
+let sosUserIds = joinResults[1]?.[1] || [];
     const sosState = {};
 
     // One-time fallback for legacy keys; populate set to avoid future KEYS.
     if (!sosUserIds.length) {
-      const init = joinResults[3]?.[1];
+     const init = joinResults[2]?.[1];
 
       if (!init) {
         const sosKeys = await redis.keys(
@@ -1915,62 +1227,158 @@ io.on("connection", (socket) => {
       return;
     }
 
-    socket.data.roomCode = roomCode;
-    socket.data.userId = userId;
-    socket.data.username = username;
+ // ==========================================
+// REGISTER SOCKET AND PRESENCE
+// ==========================================
 
-    await redis.set(
-      `room:${roomCode}:user:${userId}:status`,
-      "online",
-      "EX",
-      20
+if (!socket.connected) {
+  return;
+}
+
+const entry = acquirePresenceManager(
+  roomCode,
+  originalLeaderId
+);
+
+const presence = entry.presence;
+
+// Store verified socket information
+socket.data.roomCode = roomCode;
+
+socket.data.userId = userId;
+
+socket.data.username = username;
+
+socket.data.presence = presence;
+
+// Release manager reference on disconnect
+socket.once("disconnect", () => {
+  releasePresenceManager(roomCode, entry);
+});
+
+// ==========================================
+// REPLACE OLD SOCKET CONNECTION
+// ==========================================
+
+const oldSocketId = userSocketMap.get(userId);
+
+if (
+  oldSocketId &&
+  oldSocketId !== socket.id
+) {
+  const oldSocket =
+    io.sockets.sockets.get(oldSocketId);
+
+  if (oldSocket) {
+    oldSocket.disconnect(true);
+
+    console.log(
+      `🔄 Replacing previous socket for ${username}`
     );
+  }
+}
 
-    socket.to(roomCode).emit("user-status", {
-      userId,
-      status: "online",
-    });
+userSocketMap.set(userId, socket.id);
 
-    if (userSocketMap.has(userId)) {
-      const oldSocketId = userSocketMap.get(userId);
-      const oldSocket = io.sockets.sockets.get(oldSocketId);
+// Verify this is still the active connection
+const isCurrentSocket = () =>
+  socket.connected &&
+  userSocketMap.get(userId) === socket.id;
 
-      if (oldSocket) {
-        oldSocket.disconnect(true);
-        console.log(
-          `❌ Disconnected old socket ${oldSocketId} for user ${username} (${userId})`
-        );
-      }
-    }
+// ==========================================
+// REGISTER MEMBER IN PRESENCE MANAGER
+// ==========================================
 
-    userSocketMap.set(userId, socket.id);
-    socket.join(roomCode);
+await presence.join(
+  userId,
+  socket.id
+);
 
-    Room.findOne({ code: roomCode })
-      .then(async (room) => {
-        if (!room) return;
+if (!isCurrentSocket()) {
+  return;
+}
 
-        const isCreator = room.createdBy.toString() === userId;
-        socket.data.isCreator = isCreator;
+// ==========================================
+// UPDATE REDIS ONLINE STATUS
+// ==========================================
 
-        if (isCreator) {
-          const savedRadiusRaw = await redis.get(
-            `room:${roomCode}:geofence:radius`
-          );
+const onlinePipe = redis.pipeline();
 
-          roomCreators[roomCode] = {
-            userId,
-            socketId: socket.id,
-            coords: null,
-            radius: savedRadiusRaw
-              ? parseInt(savedRadiusRaw, 10)
-              : 300,
-          };
+onlinePipe.set(
+  `room:${roomCode}:user:${userId}:status`,
+  "online",
+  "EX",
+  20
+);
 
-          console.log(
-            `👑 ${username} is the room creator for ${roomCode}`
-          );
-        }
+onlinePipe.sadd(
+  `room:${roomCode}:chat:users`,
+  userId
+);
+
+await onlinePipe.exec();
+
+if (!isCurrentSocket()) {
+  return;
+}
+
+// ==========================================
+// JOIN SOCKET.IO ROOM
+// ==========================================
+
+await socket.join(roomCode);
+
+if (!isCurrentSocket()) {
+  return;
+}
+
+// Send current leadership to joining member
+socket.emit(
+  "leadership-state",
+  presence.getStatus()
+);
+
+// ==========================================
+// SEND INITIAL GEOFENCE SNAPSHOT
+// ==========================================
+
+try {
+  await sendGeofenceSnapshot(
+    socket,
+    roomCode
+  );
+} catch (error) {
+  console.error(
+    "Failed to send initial geofence snapshot:",
+    error
+  );
+}
+
+// Ensure socket is still connected
+if (!isCurrentSocket()) {
+  return;
+}
+
+// Notify other members
+socket.to(roomCode).emit("user-status", {
+  userId,
+  status: "online",
+});
+
+// Permanent room ownership
+const isCreator =
+  originalLeaderId === String(userId);
+
+socket.data.isCreator = isCreator;
+
+console.log("✅ Member registered:", {
+  roomCode,
+  username,
+  isCreator,
+  connectedMembers: presence.getMemberCount(),
+});
+
+        
 
         console.log(
           `👤 ${username} (${userId}) joined room ${roomCode} ${
@@ -1995,7 +1403,9 @@ io.on("connection", (socket) => {
         const savedLocations = await redis.hgetall(
           `room:${roomCode}:locations`
         );
-
+if (!isCurrentSocket()) {
+  return;
+}
         for (const member of users) {
           if (
             !member.socketId ||
@@ -2025,17 +1435,26 @@ io.on("connection", (socket) => {
 
         io.to(roomCode).emit("room-users", users);
 
-        socket.to(roomCode).emit("user-joined", {
-          username,
-          userId,
-          socketId: socket.id,
-          isCreator,
-        });
-      })
-      .catch((err) => {
-        console.error("Error checking room creator:", err);
-      });
-  });
+            socket.to(roomCode).emit("user-joined", {
+      username,
+      userId,
+      socketId: socket.id,
+      isCreator,
+    });
+
+  } catch (error) {
+    console.error(
+      "❌ Room join failed:",
+      error.message
+    );
+
+    socket.emit("join-error", {
+      message: "Unable to join the trip.",
+    });
+
+    socket.disconnect(true);
+  }
+});
 
   socket.on("get-chat-history", async ({ roomCode }) => {
     const raw = await redis.lrange(
@@ -2062,30 +1481,52 @@ io.on("connection", (socket) => {
     socket.emit("unread-count", 0);
   });
 
-  socket.on("location-update", async ({ roomCode, coords }) => {
-    console.log("📍 LOCATION RECEIVED:", {
-      roomCode,
-      user: socket.data.username,
-      coords,
-    });
+ socket.on("location-update", async ({
+  roomCode,
+  coords
+}) => {
+  // ==========================================
+  // VERIFY CURRENT SOCKET SESSION
+  // ==========================================
 
-    // Use the room the socket actually joined.
-    roomCode = socket.data.roomCode || roomCode;
+  const {
+    userId,
+    presence,
+  } = socket.data;
 
-    if (!roomCode || !coords) {
-      console.log("⚠️ Missing roomCode or coordinates");
-      return;
-    }
+  // Use authenticated room code
+  roomCode = socket.data.roomCode;
 
-    const lat = Number(coords.lat);
-    const lng = Number(coords.lng);
+  if (
+    !roomCode ||
+    !userId ||
+    !presence ||
+    !coords
+  ) {
+    return;
+  }
 
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      console.log("⚠️ Invalid coordinates:", coords);
-      return;
-    }
+  // Ignore packets from superseded sockets
+  if (
+    userSocketMap.get(userId) !== socket.id
+  ) {
+    return;
+  }
 
-    coords = { lat, lng };
+  // Validate GPS coordinates
+  if (
+    !Number.isFinite(coords.lat) ||
+    !Number.isFinite(coords.lng) ||
+    Math.abs(coords.lat) > 90 ||
+    Math.abs(coords.lng) > 180
+  ) {
+    return;
+  }
+
+  coords = {
+    lat: coords.lat,
+    lng: coords.lng,
+  };
 
     const isCreator = socket.data.isCreator || false;
 
@@ -2107,11 +1548,101 @@ io.on("connection", (socket) => {
         // Ignore distance errors and continue.
       }
     }
+    // ==========================================
+// UPDATE MEMBER PRESENCE LOCATION
+// ==========================================
 
-    lastLocationUpdate.set(socket.id, {
-      coords,
-      ts: now,
-    });
+let presenceLocation;
+
+try {
+  presenceLocation =
+    await presence.updateLocation(
+      userId,
+      socket.id,
+      coords
+    );
+
+  // Ignore rejected or outdated locations
+  if (!presenceLocation) {
+    return;
+  }
+
+  // Ensure socket is still active
+  if (
+    !socket.connected ||
+    userSocketMap.get(userId) !== socket.id
+  ) {
+    return;
+  }
+
+  // Use validated coordinates
+  coords = {
+    lat: presenceLocation.lat,
+    lng: presenceLocation.lng,
+  };
+
+} catch (error) {
+  console.error(
+    "❌ Presence location update failed:",
+    error.message
+  );
+
+  return;
+}
+
+    // ==========================================
+// PREVENT OUTDATED LOCATION UPDATES
+// ==========================================
+
+const previousFix =
+  lastLocationUpdate.get(socket.id);
+
+if (
+  previousFix &&
+  presenceLocation.ts <= previousFix.ts
+) {
+  return;
+}
+
+// ==========================================
+// UPDATE LOCAL GPS CACHE
+// ==========================================
+
+lastLocationUpdate.set(socket.id, {
+  coords,
+  ts: presenceLocation.ts,
+});
+
+// ==========================================
+// IMMEDIATE LIVE LOCATION BROADCAST
+// ==========================================
+
+const leadership = presence.getStatus();
+
+const isLeader =
+  leadership.leaderId != null &&
+  String(leadership.leaderId) === String(userId);
+
+io.to(roomCode).emit("location-update", {
+  socketId: socket.id,
+
+  username: socket.data.username,
+
+  userId,
+
+  coords,
+
+  isCreator,
+
+  isLeader,
+
+  isTemporaryLeader:
+    isLeader && leadership.isTemporary,
+
+  leadershipPhase: leadership.phase,
+
+  timestamp: presenceLocation.ts,
+});
 
     const redisKey = `room:${roomCode}:locations`;
     const currentKey = socket.id;
@@ -2120,156 +1651,36 @@ io.on("connection", (socket) => {
     const prevRaw = await redis.hget(redisKey, prevKey);
     const prevLoc = prevRaw ? JSON.parse(prevRaw) : null;
 
-    // Update creator coordinates before checking member geofences.
-    if (isCreator && roomCreators[roomCode]) {
-      roomCreators[roomCode].coords = coords;
 
-      await redis.set(
-        GEOFENCE_CENTER_KEY(roomCode),
-        JSON.stringify(coords)
-      );
 
-      io.to(roomCode).emit("geofence-state-update", {
-        center: coords,
-        radius: roomCreators[roomCode].radius || 300,
-      });
-    }
+  // ==========================================
+// EVALUATE SHARED GEOFENCE
+// ==========================================
+// ==========================================
+// PER-ROOM GEOFENCE PROCESSING QUEUE
+// ==========================================
 
-    // The corrected geofence check continues in Part 3.
-        try {
-      const userId = socket.data.userId;
-      const username = socket.data.username || "Trip member";
 
-      // Use the creator's latest coordinates as the geofence center.
-      let center = roomCreators[roomCode]?.coords ?? null;
+// ==========================================
+// SCHEDULE GEOFENCE EVALUATION
+// ==========================================
 
-      if (!center) {
-        const centerRaw = await redis.get(
-          GEOFENCE_CENTER_KEY(roomCode)
-        );
 
-        if (centerRaw) {
-          try {
-            center = JSON.parse(centerRaw);
-          } catch (parseError) {
-            console.error(
-              "Invalid saved geofence center:",
-              parseError
-            );
-          }
-        }
-      }
+// Prevent stale socket updates
+if (
+  !socket.connected ||
+  userSocketMap.get(userId) !== socket.id ||
+  socket.data.roomCode !== roomCode
+) {
+  return;
+}
+scheduleGeofence(
+  roomCode,
+  presence,
+  userId
+);
 
-      const storedRadius = await redis.get(
-        `room:${roomCode}:geofence:radius`
-      );
 
-      const radius = Number(
-        storedRadius ?? roomCreators[roomCode]?.radius ?? 300
-      );
-
-      if (
-        !center ||
-        !Number.isFinite(radius) ||
-        radius <= 0
-      ) {
-        console.log("⚠️ Geofence center/radius unavailable", {
-          roomCode,
-          center,
-          radius,
-        });
-      } else if (!socket.data.isCreator && userId) {
-        const distance = Math.round(haversine(coords, center));
-        const isOutside = distance > radius;
-        const geofenceKey = GEOFENCE_KEY(roomCode);
-
-        const previousStatus = await redis.hget(
-          geofenceKey,
-          userId
-        );
-
-        const wasOutside =
-          previousStatus === "outside" ||
-          previousStatus === "1";
-
-        // Store a consistent status for this member.
-        await redis.hset(
-          geofenceKey,
-          userId,
-          isOutside ? "outside" : "inside"
-        );
-
-        if (isOutside) {
-          console.warn(
-            `⚠️ GEOFENCE ALERT: ${username} is OUTSIDE the fence`,
-            {
-              roomCode,
-              userId,
-              distanceMeters: distance,
-              radiusMeters: radius,
-            }
-          );
-        }
-
-        // Alert only when the member first goes outside.
-        if (isOutside && !wasOutside) {
-          const alert = {
-            roomCode,
-            userId,
-            socketId: socket.id,
-            username,
-            type: "geofence",
-            isOutside: true,
-            distance,
-            radius,
-            message: `⚠️ ${username} is outside the geofence radius!`,
-          };
-
-          io.to(roomCode).emit("anomaly-alert", alert);
-          io.to(roomCode).emit("geofence-update", alert);
-
-          io.to(roomCode).emit("room-message", {
-            from: "System",
-            type: "warning",
-            content: alert.message,
-            timestamp: Date.now(),
-          });
-        }
-
-        // Notify when the member returns inside.
-        if (!isOutside && wasOutside) {
-          io.to(roomCode).emit("geofence-update", {
-            roomCode,
-            userId,
-            socketId: socket.id,
-            username,
-            isOutside: false,
-            distance,
-            radius,
-          });
-
-          io.to(roomCode).emit("room-message", {
-            from: "System",
-            type: "info",
-            content: `✅ ${username} is back inside the geofence.`,
-            timestamp: Date.now(),
-          });
-        } else {
-          // Synchronize status without repeating transition alerts.
-          io.to(roomCode).emit("geofence-update", {
-            roomCode,
-            userId,
-            socketId: socket.id,
-            username,
-            isOutside,
-            distance,
-            radius,
-          });
-        }
-      }
-    } catch (err) {
-      console.error("Geofence check failed:", err);
-    }
 
     let moved = true;
 
@@ -2318,48 +1729,40 @@ io.on("connection", (socket) => {
       const wasStationary = moveResults[2]?.[1];
 
       if (wasStationary === "true") {
-        const clearPipe = redis.pipeline();
 
-        applySosState(
-          clearPipe,
-          roomCode,
-          socket.data.userId,
-          false
-        );
+  // Cancel pending stationary confirmation
+  const timer =
+    pendingConfirmations[roomCode]?.[userId];
 
-        clearPipe.set(stationaryKey, "false");
-        await clearPipe.exec();
+  if (timer) {
+    clearTimeout(timer);
 
-        io.to(roomCode).emit("user-stationary-cleared", {
-          socketId: socket.id,
-          username: socket.data.username,
-        });
+    delete pendingConfirmations[roomCode][userId];
+  }
 
-        io.to(roomCode).emit("user-sos-cleared", {
-          socketId: socket.id,
-          username: socket.data.username,
-          userId: socket.data.userId,
-        });
+  // Clear stationary status only
+  await redis.set(
+    stationaryKey,
+    "false"
+  );
 
-        io.to(roomCode).emit("room-message", {
-          from: "System",
-          type: "info",
-          content: `${socket.data.username} is moving again.`,
-          timestamp: Date.now(),
-        });
-      }
+  io.to(roomCode).emit("user-stationary-cleared", {
+    socketId: socket.id,
+    username: socket.data.username,
+    userId,
+  });
+
+  io.to(roomCode).emit("room-message", {
+    from: "System",
+    type: "info",
+    content: `${socket.data.username} is moving again.`,
+    timestamp: Date.now(),
+  });
+}
     }
 
-    // Emit location updates regardless of whether movement crossed
-    // the stationary threshold.
-    io.to(roomCode).emit("location-update", {
-      socketId: socket.id,
-      username: socket.data.username,
-      userId: socket.data.userId,
-      coords,
-      isCreator,
-      geofenceRadius: roomCreators[roomCode]?.radius,
-    });
+
+
   });
 
   socket.on("stationary-response", async ({ roomCode, response }) => {
@@ -2382,7 +1785,7 @@ io.on("connection", (socket) => {
     if (response === "yes") {
       const okPipe = redis.pipeline();
 
-      applySosState(okPipe, roomCode, userId, false);
+      
       okPipe.set(stationaryKey, "false");
       okPipe.set(
         `room:${roomCode}:user:${userId}:lastMove`,
@@ -2396,11 +1799,7 @@ io.on("connection", (socket) => {
         username,
       });
 
-      io.to(roomCode).emit("user-sos-cleared", {
-        socketId: socket.id,
-        username,
-        userId,
-      });
+   
 
       io.to(roomCode).emit("room-message", {
         from: "System",
@@ -2461,281 +1860,179 @@ io.on("connection", (socket) => {
     });
   });   
 
-    socket.on(
-    "geofence-radius-update",
-    async ({ roomCode, radius }) => {
-      try {
-        const { userId, username, isCreator } = socket.data;
+  // ==========================================
+// UPDATE GEOFENCE RADIUS
+// ==========================================
 
-        if (
-          !roomCode ||
-          !userId ||
-          typeof radius !== "number" ||
-          !Number.isFinite(radius) ||
-          radius <= 0
-        ) {
-          return;
-        }
+socket.on(
+  "geofence-radius-update",
+  async (data = {}) => {
+    try {
+      const { roomCode, radius } = data ?? {};
 
-        // Only the trip creator can change the geofence radius.
-        if (!isCreator || roomCode !== socket.data.roomCode) return;
+      const {
+        userId,
+        username,
+        presence,
+      } = socket.data;
 
-        const radiusKey = `room:${roomCode}:geofence:radius`;
-        const locationsKey = `room:${roomCode}:locations`;
-        const geofenceKey = GEOFENCE_KEY(roomCode);
-
-        await redis.set(radiusKey, String(radius));
-
-        let creatorCoords = roomCreators[roomCode]?.coords ?? null;
-
-        if (!creatorCoords) {
-          const centerRaw = await redis.get(
-            GEOFENCE_CENTER_KEY(roomCode)
-          );
-
-          if (centerRaw) {
-            try {
-              creatorCoords = JSON.parse(centerRaw);
-            } catch (error) {
-              console.error(
-                "Invalid saved geofence center:",
-                error
-              );
-            }
-          }
-        }
-
-        if (!roomCreators[roomCode]) {
-          roomCreators[roomCode] = {
-            userId,
-            socketId: socket.id,
-            coords: creatorCoords,
-            radius,
-          };
-        } else {
-          roomCreators[roomCode].radius = radius;
-          roomCreators[roomCode].coords = creatorCoords;
-        }
-
-        io.to(roomCode).emit("geofence-state-update", {
-          center: creatorCoords,
-          radius,
-        });
-
-        // Recalculate each connected member's geofence status.
-        if (creatorCoords) {
-          const roomSockets =
-            io.sockets.adapter.rooms.get(roomCode);
-
-          if (roomSockets) {
-            for (const socketId of roomSockets) {
-              const sock = io.sockets.sockets.get(socketId);
-
-              if (
-                !sock ||
-                sock.data.isCreator ||
-                !sock.data.userId
-              ) {
-                continue;
-              }
-
-              try {
-                const userLocRaw = await redis.hget(
-                  locationsKey,
-                  socketId
-                );
-
-                if (!userLocRaw) continue;
-
-                const userCoords = JSON.parse(userLocRaw);
-                const distance = haversine(
-                  userCoords,
-                  creatorCoords
-                );
-
-                if (!Number.isFinite(distance)) continue;
-
-                const memberId = sock.data.userId;
-                const memberName =
-                  sock.data.username || "A trip member";
-
-                const isOutside = distance > radius;
-                const previousStatus = await redis.hget(
-                  geofenceKey,
-                  memberId
-                );
-
-                const wasOutside =
-                  previousStatus === "outside" ||
-                  previousStatus === "1";
-
-                const roundedDistance = Math.round(distance);
-
-                await redis.hset(
-                  geofenceKey,
-                  memberId,
-                  isOutside ? "outside" : "inside"
-                );
-
-                if (isOutside && !wasOutside) {
-                  const alert = {
-                    roomCode,
-                    userId: memberId,
-                    socketId,
-                    username: memberName,
-                    type: "geofence",
-                    isOutside: true,
-                    distance: roundedDistance,
-                    radius,
-                  };
-
-                  io.to(roomCode).emit("geofence-update", alert);
-                  io.to(roomCode).emit("anomaly-alert", alert);
-
-                  io.to(roomCode).emit("room-message", {
-                    from: "System",
-                    type: "warning",
-                    content:
-                      `⚠️ ${memberName} is ${roundedDistance}m ` +
-                      `from the trip creator, outside the ${radius}m safety radius!`,
-                    timestamp: Date.now(),
-                  });
-                } else if (!isOutside && wasOutside) {
-                  io.to(roomCode).emit("geofence-update", {
-                    roomCode,
-                    userId: memberId,
-                    socketId,
-                    username: memberName,
-                    isOutside: false,
-                    distance: roundedDistance,
-                    radius,
-                  });
-
-                  io.to(roomCode).emit("room-message", {
-                    from: "System",
-                    type: "info",
-                    content:
-                      `✅ ${memberName} has returned inside ` +
-                      `the ${radius}m safety radius.`,
-                    timestamp: Date.now(),
-                  });
-                } else {
-                  io.to(roomCode).emit("geofence-update", {
-                    roomCode,
-                    userId: memberId,
-                    socketId,
-                    username: memberName,
-                    isOutside,
-                    distance: roundedDistance,
-                    radius,
-                  });
-                }
-              } catch (error) {
-                console.error(
-                  `Error re-evaluating geofence for ${socketId}:`,
-                  error
-                );
-              }
-            }
-          }
-        }
-
-        io.to(roomCode).emit("geofence-radius-update", {
-          radius,
-        });
-
-        console.log(
-          `📏 Geofence radius updated to ${radius}m by ${username} in room ${roomCode}`
-        );
-      } catch (error) {
-        console.error("Geofence radius update failed:", error);
-      }
-    }
-  );
-
-  socket.on(
-    "geofence-state-sync",
-    async ({ roomCode, center, radius }) => {
-      const { userId, username, isCreator } = socket.data;
-
+      // Verify authenticated socket
       if (
+        !socket.connected ||
         !roomCode ||
         !userId ||
-        typeof radius !== "number" ||
-        !Number.isFinite(radius) ||
-        radius <= 0
+        !presence ||
+        roomCode !== socket.data.roomCode ||
+        userSocketMap.get(userId) !== socket.id ||
+        getPresenceManager(roomCode) !== presence
       ) {
         return;
       }
 
-      if (!isCreator || roomCode !== socket.data.roomCode) return;
+      // Validate radius
+      if (
+        typeof radius !== "number" ||
+        !isValidRadius(radius)
+      ) {
+        return socket.emit("geofence-error", {
+          message:
+            "Radius must be between 50 and 5000 metres.",
+        });
+      }
 
-      await redis.set(
-        `room:${roomCode}:geofence:radius`,
-        radius.toString()
+      // Only active leader can change radius
+      if (!presence.isActiveLeader(userId)) {
+        return socket.emit("geofence-error", {
+          message:
+            "Only the active leader can change the geofence radius.",
+        });
+      }
+
+      // Update shared Redis configuration
+      const config = await updateGeofenceRadius(
+        roomCode,
+        userId,
+        radius
       );
 
-      if (center) {
-        await redis.set(
-          GEOFENCE_CENTER_KEY(roomCode),
-          JSON.stringify(center)
-        );
+      if (!config) {
+        return socket.emit("geofence-error", {
+          message:
+            "Geofence configuration changed. Please try again.",
+        });
       }
 
-      if (!roomCreators[roomCode]) {
-        roomCreators[roomCode] = {
-          userId,
-          socketId: socket.id,
-          coords: center || null,
-          radius,
-        };
-      } else {
-        roomCreators[roomCode].socketId = socket.id;
-        roomCreators[roomCode].radius = radius;
+      // Prevent broadcasting outdated configuration
+      const latestConfig =
+        await getGeofenceConfig(roomCode);
 
-        if (center) {
-          roomCreators[roomCode].coords = center;
-        }
+      if (
+        !latestConfig ||
+        latestConfig.version !== config.version ||
+        getPresenceManager(roomCode) !== presence
+      ) {
+        return;
       }
 
+      const center = presence.getLeaderLocation();
+      // Invalidate previous geofence statuses
+broadcastGeofenceReset(
+  roomCode,
+  presence,
+  latestConfig
+);
+
+      // Broadcast updated radius to everyone
+      io.to(roomCode).emit("geofence-radius-update", {
+        roomCode,
+        radius: config.radius,
+        leaderId: config.leaderId,
+        version: config.version,
+      });
+
+      // Update shared geofence circle
       io.to(roomCode).emit("geofence-state-update", {
-        center: center || roomCreators[roomCode].coords || null,
-        radius,
+        roomCode,
+        leaderId: config.leaderId,
+        radius: config.radius,
+        version: config.version,
+
+        center: center
+          ? {
+              lat: center.lat,
+              lng: center.lng,
+            }
+          : null,
       });
 
       console.log(
-        `📡 Geofence state synced by ${username} in room ${roomCode}: ${radius}m`
+        `📏 Geofence radius updated to ${config.radius}m ` +
+        `by ${username} in room ${roomCode}`
       );
+
+      // Re-evaluate all online members
+    // ==========================================
+// SCHEDULE FULL GEOFENCE RE-EVALUATION
+// ==========================================
+
+scheduleGeofence(
+  roomCode,
+  presence
+);
+
+    } catch (error) {
+      console.error(
+        "Geofence radius update failed:",
+        error
+      );
+
+      socket.emit("geofence-error", {
+        message:
+          "Unable to update geofence radius.",
+      });
     }
-  );
+  }
+);
+// ==========================================
+// GET CURRENT GEOFENCE STATE
+// ==========================================
 
-  socket.on("get-geofence-state", async ({ roomCode }) => {
-    if (!roomCode) return;
+socket.on("get-geofence-state", async () => {
+  try {
+    const {
+      roomCode,
+      userId,
+      presence,
+    } = socket.data;
 
-    const [radiusRaw, centerRaw] = await Promise.all([
-      redis.get(`room:${roomCode}:geofence:radius`),
-      redis.get(GEOFENCE_CENTER_KEY(roomCode)),
-    ]);
-
-    const radius = radiusRaw
-      ? parseInt(radiusRaw, 10)
-      : roomCreators[roomCode]?.radius || 300;
-
-    let center = roomCreators[roomCode]?.coords || null;
-
-    if (centerRaw) {
-      try {
-        center = JSON.parse(centerRaw);
-      } catch (error) {
-        console.error("Invalid saved geofence center:", error);
-      }
+    if (
+      !socket.connected ||
+      !roomCode ||
+      !userId ||
+      !presence ||
+      userSocketMap.get(userId) !== socket.id ||
+      getPresenceManager(roomCode) !== presence
+    ) {
+      return;
     }
 
-    socket.emit("geofence-state-update", {
-      center,
-      radius,
+    await sendGeofenceSnapshot(
+      socket,
+      roomCode
+    );
+
+  } catch (error) {
+    console.error(
+      "Failed to fetch geofence state:",
+      error
+    );
+
+    socket.emit("geofence-error", {
+      message:
+        "Unable to fetch geofence information.",
     });
-  });
+  }
+});
 
     socket.on("chat-message", async ({ roomCode, message }) => {
     if (!roomCode || !message?.content) return;
@@ -2849,12 +2146,44 @@ io.on("connection", (socket) => {
     }, HAZARD_TTL);
   });
 
-  socket.on("disconnect", async () => {
-    const { roomCode, username, userId } = socket.data || {};
+ socket.on("disconnect", async () => {
+  const {
+    roomCode,
+    username,
+    userId,
+    presence,
+  } = socket.data || {};
 
-    if (!roomCode || !userId) return;
+  if (!roomCode || !userId) {
+    return;
+  }
 
-    const disconnectPipe = redis.pipeline();
+  // ==========================================
+  // REMOVE SOCKET FROM PRESENCE MANAGER
+  // ==========================================
+
+  if (presence) {
+    presence
+      .leave(userId, socket.id)
+      .catch((error) => {
+        console.error(
+          "❌ Presence disconnect failed:",
+          error.message
+        );
+      });
+  }
+
+  // Remove GPS throttling cache
+  lastLocationUpdate.delete(socket.id);
+
+  // Ignore late disconnect from an old socket
+  if (
+    userSocketMap.get(userId) !== socket.id
+  ) {
+    return;
+  }
+
+  const disconnectPipe = redis.pipeline();
 
     disconnectPipe.set(
       `room:${roomCode}:user:${userId}:status`,
@@ -2875,7 +2204,7 @@ io.on("connection", (socket) => {
       userSocketMap.delete(userId);
     }
 
-    lastLocationUpdate.delete(socket.id);
+   
 
     disconnectPipe.srem(
       `room:${roomCode}:chat:users`,
@@ -2887,10 +2216,7 @@ io.on("connection", (socket) => {
       delete pendingConfirmations[roomCode][userId];
     }
 
-    if (roomCreators[roomCode]?.userId === userId) {
-      delete roomCreators[roomCode];
-      console.log(`👑 Room creator left room ${roomCode}`);
-    }
+    
 
     disconnectPipe.set(
       `room:${roomCode}:user:${userId}:stationary`,
