@@ -169,78 +169,211 @@ export function useTripSocket(
     // RECEIVE ROOM MEMBERS
     // ======================================
 
-    const handleRoomUsers = (
-      users: RoomMember[] = []
-    ) => {
-      if (!active || !Array.isArray(users)) {
-        return;
+  // ==========================================
+// SYNC ROOM MEMBERS
+// Preserve disconnected users
+// ==========================================
+
+const handleRoomUsers = (
+  users: RoomMember[] = []
+) => {
+  if (!active || !Array.isArray(users)) {
+    return;
+  }
+
+  setError("");
+
+  setRoomJoined(true);
+
+  setRoomMembers((previous) => {
+    const updated: Record<string, RoomMember> =
+      {};
+
+    const onlineUserIds = new Set(
+      users
+        .filter((user) => user.userId)
+        .map((user) => String(user.userId))
+    );
+
+    // Preserve previously disconnected members
+
+    for (const member of Object.values(previous)) {
+      if (
+        !member.online &&
+        member.userId &&
+        !onlineUserIds.has(
+          String(member.userId)
+        )
+      ) {
+        updated[member.socketId] = member;
       }
+    }
 
-      setError("");
-      setRoomJoined(true);
+    // Add currently connected users
 
-      const updated: Record<string, RoomMember> =
-        {};
+    for (const user of users) {
+      if (!user?.socketId) continue;
 
-      for (const user of users) {
-        if (!user?.socketId) continue;
+      updated[user.socketId] = {
+        ...user,
 
-        updated[user.socketId] = {
-          ...user,
-          username: user.username || "Trip member",
-          online: true,
-        };
+        username:
+          user.username || "Trip member",
+
+        online: true,
+
+        disconnectedAt: undefined,
       }
+    }
 
-      setRoomMembers(updated);
-    };
+    return updated;
+  });
+};
 
     // ======================================
     // MEMBER JOINED
     // ======================================
 
-    const handleUserJoined = (
-      user: RoomMember
-    ) => {
-      if (!user?.socketId) return;
+    // ==========================================
+// MEMBER JOINED OR RECONNECTED
+// ==========================================
 
-      setRoomMembers((previous) => ({
-        ...previous,
+const handleUserJoined = (
+  user: RoomMember
+) => {
+  if (!user?.socketId) return;
 
-        [user.socketId]: {
-          ...user,
-          online: true,
-        },
-      }));
+  console.log(
+    "Member joined:",
+    user.username
+  );
+
+  setRoomMembers((previous) => {
+    const updated = { ...previous };
+
+    // Remove previous socket entry
+
+    for (const [id, member] of Object.entries(
+      updated
+    )) {
+      if (
+        user.userId &&
+        member.userId === user.userId &&
+        id !== user.socketId
+      ) {
+        delete updated[id];
+      }
+    }
+
+    updated[user.socketId] = {
+      ...user,
+
+      online: true,
+
+      disconnectedAt: undefined,
     };
 
-    // ======================================
-    // MEMBER LEFT
-    // ======================================
+    return updated;
+  });
 
-    const handleUserLeft = (
-      user: { socketId: string }
-    ) => {
-      if (!user?.socketId) return;
+  // Transfer cached coordinates to new socket
 
-      setRoomMembers((previous) => {
-        const updated = { ...previous };
+  setMemberLocations((previous) => {
+    const updated = { ...previous };
 
-        delete updated[user.socketId];
+    for (const [id, member] of Object.entries(
+      previous
+    )) {
+      if (
+        user.userId &&
+        member.userId === user.userId &&
+        id !== user.socketId
+      ) {
+        delete updated[id];
 
-        return updated;
-      });
+        if (!updated[user.socketId]) {
+          updated[user.socketId] = {
+            ...member,
 
-      setMemberLocations((previous) => {
-        const updated = { ...previous };
+            socketId: user.socketId,
 
-        delete updated[user.socketId];
+            // Keep grey until fresh GPS arrives
 
-        return updated;
-      });
+            isDisconnected: true,
+          };
+        }
+      }
+    }
 
-      delete gpsOrder[user.socketId];
+    return updated;
+  });
+};
+
+   // ==========================================
+// MEMBER DISCONNECTED
+// Preserve last known location
+// ==========================================
+
+const handleUserLeft = (user: {
+  socketId: string;
+  userId?: string;
+  username?: string;
+}) => {
+  if (!user?.socketId) return;
+
+  const disconnectedAt = Date.now();
+
+  console.log(
+    "Member disconnected:",
+    user.username || user.userId
+  );
+
+  // Preserve member information
+
+  setRoomMembers((previous) => {
+    const existing = previous[user.socketId];
+
+    if (!existing) return previous;
+
+    return {
+      ...previous,
+
+      [user.socketId]: {
+        ...existing,
+
+        online: false,
+
+        disconnectedAt,
+      },
     };
+  });
+
+  // Preserve last known GPS coordinates
+
+  setMemberLocations((previous) => {
+    const existing = previous[user.socketId];
+
+    if (!existing) return previous;
+
+    return {
+      ...previous,
+
+      [user.socketId]: {
+        ...existing,
+
+        isDisconnected: true,
+
+        disconnectedAt,
+
+        lastSeen: existing.receivedAt,
+
+        isOutside: false,
+      },
+    };
+  });
+
+  delete gpsOrder[user.socketId];
+};
 
     // ======================================
     // RECEIVE LIVE GPS LOCATIONS
@@ -317,30 +450,53 @@ export function useTripSocket(
             )
           : 0;
 
-      const member: MemberLocation = {
-        socketId: payload.socketId,
+     const member: MemberLocation = {
+  socketId: payload.socketId,
 
-        userId,
+  userId,
 
-        username:
-          payload.username || "Trip member",
+  username:
+    payload.username || "Trip member",
 
-        coords: {
-          lat,
-          lng,
-        },
+  coords: {
+    lat,
+    lng,
+  },
 
-        isCreator: payload.isCreator,
+  isCreator: payload.isCreator,
 
-        timestamp,
+  timestamp,
 
-        receivedAt: Date.now() - age,
-      };
+  receivedAt: Date.now() - age,
 
-      setMemberLocations((previous) => ({
-        ...previous,
-        [member.socketId]: member,
-      }));
+  lastSeen: Date.now() - age,
+
+  isDisconnected: false,
+
+  disconnectedAt: undefined,
+};
+     setMemberLocations((previous) => {
+  const updated = { ...previous };
+
+  // Remove old socket markers for same user
+
+  if (member.userId) {
+    for (const [id, existing] of Object.entries(
+      updated
+    )) {
+      if (
+        existing.userId === member.userId &&
+        id !== member.socketId
+      ) {
+        delete updated[id];
+      }
+    }
+  }
+
+  updated[member.socketId] = member;
+
+  return updated;
+});
     };
 
     // ======================================
@@ -575,38 +731,72 @@ export function useTripSocket(
   }
 
   // Only show online members with locations
+// ==========================================
+// ALL VISIBLE MEMBERS
+// Including disconnected members
+// ==========================================
 
-  const others = Object.values(
-    memberLocations
-  ).filter(
-    (member) =>
-      member.socketId !== socket.id &&
-      roomMembers[member.socketId]?.online
+const others = Object.values(
+  memberLocations
+).filter((member) => {
+  if (member.socketId === socket.id) {
+    return false;
+  }
+
+  if (
+    member.userId &&
+    member.userId === currentUserId
+  ) {
+    return false;
+  }
+
+  return (
+    roomMembers[member.socketId]?.online ||
+    member.isDisconnected === true
   );
+});
 
-  const onlineCount = Object.values(
-    roomMembers
-  ).filter(
-    (member) => member.online
-  ).length;
+// ==========================================
+// CONNECTED MEMBERS ONLY
+// ==========================================
+
+const onlineCount = Object.values(
+  roomMembers
+).filter((member) => member.online).length;
+
+const offlineCount = Object.values(
+  roomMembers
+).filter((member) => !member.online).length;
+
+ 
 
   // ========================================
   // EXPOSE SOCKET AND GEOFENCE STATE
   // ========================================
 
-  return {
-    ...fence,
+return {
+  ...fence,
 
-    roomMembers,
-    memberLocations,
-    socketConnected,
-    roomJoined,
-    currentUserId,
-    others,
-    onlineCount,
-    sosUsers,
-    error,
-  };
+  roomMembers,
+
+  memberLocations,
+
+  socketConnected,
+
+  roomJoined,
+
+  currentUserId,
+
+  others,
+
+  onlineCount,
+
+  offlineCount,
+
+  sosUsers,
+
+  error,
+};
 }
 
 // Shared type for UI components

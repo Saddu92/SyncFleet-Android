@@ -30,6 +30,8 @@ import {
   MAX_RADIUS,
   RADIUS_STEP,
 } from "../features/trip-map/map.config";
+import { formatLastSeen } from "../features/trip-map/lastSeen";
+import { StationaryPrompt } from "../features/trip-map/StationaryPrompt";
 
 // ==========================================
 // GOOGLE MAPS CONFIGURATION
@@ -114,6 +116,8 @@ function MemberMarker({
   title: string;
   onClick?: () => void;
 }) {
+  const isSOS = icon.symbol === "SOS";
+
   return (
     <AdvancedMarker
       position={position}
@@ -122,8 +126,8 @@ function MemberMarker({
       anchorTop="-50%"
       onClick={onClick}
       zIndex={
-        icon.symbol === "SOS"
-          ? 100
+        isSOS
+          ? 500
           : icon.symbol === "!"
             ? 90
             : 50
@@ -131,26 +135,66 @@ function MemberMarker({
     >
       <div
         style={{
-          width: 42,
-          height: 42,
-          background: icon.color,
+          width: isSOS ? 48 : 42,
+          height: isSOS ? 48 : 42,
+
+          background: isSOS
+            ? "#DC2626"
+            : icon.color,
+
           borderRadius: "50%",
           border: "3px solid white",
+
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
+
           boxShadow: "0px 3px 12px #0005",
+
           fontWeight: 900,
-          fontSize:
-            icon.symbol === "SOS" ? 12 : 21,
+          fontSize: isSOS ? 13 : 21,
+
           color:
             icon.symbol === "!"
               ? "#422006"
               : "#FFFFFF",
+
           cursor: "pointer",
           boxSizing: "border-box",
+
+          animation: isSOS
+            ? "sosBlink 1s infinite"
+            : "none",
         }}
       >
+        {isSOS && (
+          <style>
+            {`
+              @keyframes sosBlink {
+
+                0%, 100% {
+                  opacity: 1;
+                  transform: scale(1);
+
+                  box-shadow:
+                    0 0 0 0 rgba(220,38,38,0.8),
+                    0 0 15px rgba(220,38,38,0.9);
+                }
+
+                50% {
+                  opacity: 0.35;
+                  transform: scale(1.15);
+
+                  box-shadow:
+                    0 0 0 14px rgba(220,38,38,0),
+                    0 0 30px rgba(220,38,38,0.8);
+                }
+
+              }
+            `}
+          </style>
+        )}
+
         {icon.symbol}
       </div>
     </AdvancedMarker>
@@ -788,6 +832,29 @@ function Dashboard({
   ) {
     const id = member.userId ?? "";
 
+    // ==========================================
+// DISCONNECTED MEMBER
+// ==========================================
+
+if (member.isDisconnected) {
+  const lastSeen = formatLastSeen(
+    member.lastSeen ?? member.receivedAt,
+    now
+  );
+
+  return {
+    icon: {
+      color: "#64748B",
+
+      symbol: sosUsers[id] ? "SOS" : "×",
+    },
+
+    label: sosUsers[id]
+      ? "SOS · Disconnected · " + lastSeen
+      : "Disconnected · " + lastSeen,
+  };
+}
+
     const stale =
       now - member.receivedAt > GPS_STALE_MS;
 
@@ -867,6 +934,8 @@ function Dashboard({
         color: "#0F172A",
       }}
     >
+
+      <StationaryPrompt roomCode={code} />
       {/* HEADER */}
 
       <div

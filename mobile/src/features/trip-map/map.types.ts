@@ -98,25 +98,48 @@ export type GeofenceAlert = {
 
 export type MemberLocation = {
   socketId: string;
+
   userId?: string;
+
   username: string;
+
   coords: {
     lat: number;
     lng: number;
   };
+
   isCreator?: boolean;
+
   isOutside?: boolean;
+
   timestamp?: number;
+
   receivedAt: number;
+
+  // Connection information
+
+  isDisconnected?: boolean;
+
+  disconnectedAt?: number;
+
+  lastSeen?: number;
 };
 
 export type RoomMember = {
   socketId: string;
+
   userId?: string;
+
   username: string;
+
   isCreator?: boolean;
+
   online: boolean;
-};
+
+  disconnectedAt?: number;
+
+  lastSeen?: number;
+};  
 
 // ==========================================
 // NOTIFICATION TYPES

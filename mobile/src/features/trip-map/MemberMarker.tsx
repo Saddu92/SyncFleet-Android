@@ -8,7 +8,7 @@ import type {
   MemberLocation,
   LeadershipState,
 } from "./map.types";
-
+import { formatLastSeen } from "./lastSeen";
 // ==========================================
 // DETERMINE MEMBER MARKER APPEARANCE
 // ==========================================
@@ -24,6 +24,28 @@ export function getMemberBadge(
 
   const fresh =
     now - member.receivedAt <= GPS_STALE_MS;
+// ==========================================
+// DISCONNECTED MEMBER
+// ==========================================
+
+if (member.isDisconnected) {
+  const lastSeen = formatLastSeen(
+    member.lastSeen ?? member.receivedAt,
+    now
+  );
+
+  return {
+    color: "#64748B",
+
+    glyph: sosUsers[id] ? "SOS" : "×",
+
+    label: sosUsers[id]
+      ? "SOS · Disconnected · " + lastSeen
+      : "Disconnected · " + lastSeen,
+
+    z: sosUsers[id] ? 95 : 20,
+  };
+}
 
   // Priority 1 — SOS
   if (sosUsers[id]) {
@@ -113,7 +135,7 @@ export function MemberMarker({
 }: Props) {
   return (
     <Marker
-      key={member.socketId + badge.label + badge.glyph}
+     key={member.socketId + badge.color + badge.glyph}
       coordinate={{
         latitude: member.coords.lat,
         longitude: member.coords.lng,

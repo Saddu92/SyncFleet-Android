@@ -29,23 +29,49 @@ import {
 import {
   isValidRadius,
 } from "./services/geofence.service.js";
+import {
+  installStationary,
+} from "./services/stationary.service.js";
 
 // Redis Lua helpers to reduce command count (Upstash-friendly)
 redis.defineCommand("setSosState", {
   numberOfKeys: 2,
+
   lua: `
-    redis.call("SET", KEYS[1], ARGV[1])
-    if tonumber(ARGV[3]) and tonumber(ARGV[3]) > 0 then
-      redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
+    if ARGV[1] == "true"
+      and redis.call("GET", KEYS[1]) == "true"
+    then
+      return 0
     end
+
+    redis.call("SET", KEYS[1], ARGV[1])
+
+    if tonumber(ARGV[3])
+      and tonumber(ARGV[3]) > 0
+    then
+      redis.call(
+        "EXPIRE",
+        KEYS[1],
+        tonumber(ARGV[3])
+      )
+    end
+
     if ARGV[1] == "true" then
       redis.call("SADD", KEYS[2], ARGV[2])
     else
       redis.call("SREM", KEYS[2], ARGV[2])
     end
-    if tonumber(ARGV[3]) and tonumber(ARGV[3]) > 0 then
-      redis.call("EXPIRE", KEYS[2], tonumber(ARGV[3]))
+
+    if tonumber(ARGV[3])
+      and tonumber(ARGV[3]) > 0
+    then
+      redis.call(
+        "EXPIRE",
+        KEYS[2],
+        tonumber(ARGV[3])
+      )
     end
+
     return 1
   `,
 });
@@ -272,14 +298,31 @@ const applySosState = (pipe, roomCode, userId, isSos) => {
   );
 };
 
-const STATIONARY_THRESHOLD = process.env.STATIONARY_THRESHOLD_MS
-  ? parseInt(process.env.STATIONARY_THRESHOLD_MS, 10)
-  : 30 * 1000;
+// ==========================================
+// STATIONARY CONFIGURATION
+// ==========================================
 
-const STATIONARY_CONFIRM_TIMEOUT =
-  process.env.STATIONARY_CONFIRM_TIMEOUT_MS
-    ? parseInt(process.env.STATIONARY_CONFIRM_TIMEOUT_MS, 10)
-    : 60 * 1000;
+function positiveMs(value, fallback) {
+  const ms = Number(value);
+
+  return (
+    Number.isSafeInteger(ms) &&
+    ms > 0 &&
+    ms <= 2147483647
+  )
+    ? ms
+    : fallback;
+}
+
+const STATIONARY_THRESHOLD = positiveMs(
+  process.env.STATIONARY_THRESHOLD_MS,
+  300000
+);
+
+const STATIONARY_CONFIRM_TIMEOUT = positiveMs(
+  process.env.STATIONARY_CONFIRM_TIMEOUT_MS,
+  30000
+);
 
 const LOCATION_EMIT_MS = process.env.LOCATION_EMIT_MS
   ? parseInt(process.env.LOCATION_EMIT_MS, 10)
@@ -310,7 +353,7 @@ const UNREAD_TTL_SEC = process.env.UNREAD_TTL_SEC
   : 180;
 
 const lastLocationUpdate = new Map();
-const pendingConfirmations = {};
+
 
 console.log(
   `⏱️ Stationary threshold set to ${Math.round(
@@ -318,230 +361,7 @@ console.log(
   )}s`
 );
 
-// Periodic stationary check - optimized with local cache
-const stationaryCache = {};
 
-setInterval(async () => {
-  const now = Date.now();
-  const rooms = new Set();
-
-  for (const [userId, socketId] of userSocketMap.entries()) {
-    const sock = io.sockets.sockets.get(socketId);
-    if (sock?.data.roomCode) {
-      rooms.add(sock.data.roomCode);
-    }
-  }
-
-  for (const roomCode of rooms) {
-    const pipe = redis.pipeline();
-    const playerKeys = [];
-    const toStationary = [];
-
-    const roomSockets =
-      io.sockets.adapter.rooms.get(roomCode) || [];
-
-    for (const socketId of roomSockets) {
-      const sock = io.sockets.sockets.get(socketId);
-
-      if (sock?.data.userId) {
-        const userKey =
-          `room:${roomCode}:user:${sock.data.userId}:lastMove`;
-
-        const stationaryKey =
-          `room:${roomCode}:user:${sock.data.userId}:stationary`;
-
-        playerKeys.push({
-          socketId,
-          userId: sock.data.userId,
-          userKey,
-          stationaryKey,
-        });
-
-        pipe.get(userKey);
-        pipe.get(stationaryKey);
-      }
-    }
-
-    if (playerKeys.length === 0) continue;
-
-    const results = await pipe.exec();
-
-    for (let i = 0; i < playerKeys.length; i++) {
-      const {
-        socketId,
-        userId,
-        stationaryKey,
-      } = playerKeys[i];
-const last = Number(
-  results[i * 2]?.[1]
-);
-
-const alreadyStationary =
-  results[i * 2 + 1]?.[1];
-
-     // Ignore missing movement timestamps
-if (!last) continue;
-
-// Ignore users who recently moved
-if (now - last < STATIONARY_THRESHOLD) {
-  continue;
-}
-
-// Ignore already stationary users
-if (alreadyStationary === "true") {
-  continue;
-}
-
-// Ignore existing confirmation requests
-if (pendingConfirmations[roomCode]?.[userId]) {
-  continue;
-}
-
-// Verify socket availability
-const sock = io.sockets.sockets.get(socketId);
-
-if (!sock) continue;
-
-// Verify recent GPS availability
-const latestLocation =
-  lastLocationUpdate.get(socketId);
-
-if (
-  !latestLocation ||
-  now - latestLocation.ts > 30000
-) {
-  continue;
-}
-
-toStationary.push(stationaryKey);
-
-      const username = sock.data?.username || "Unknown";
-
-      try {
-        const durationText =
-          STATIONARY_THRESHOLD >= 60000
-            ? `${Math.round(STATIONARY_THRESHOLD / 60000)} minute(s)`
-            : `${Math.round(STATIONARY_THRESHOLD / 1000)} second(s)`;
-
-        console.log(
-          `→ stationary-confirm request for room=${roomCode}, user=${username}, timeout=${STATIONARY_CONFIRM_TIMEOUT}ms`
-        );
-
-        sock.emit("stationary-confirm", {
-          message: `We've noticed you haven't moved for ${durationText}. Are you alright?`,
-          timeout: STATIONARY_CONFIRM_TIMEOUT,
-        });
-      } catch {
-        io.to(roomCode).emit("user-stationary", {
-          userId,
-          username,
-          since: last,
-        });
-
-        io.to(roomCode).emit("room-message", {
-          from: "System",
-          type: "warning",
-          content: `⚠️ ${username} has been stationary for more than ${Math.round(
-            STATIONARY_THRESHOLD / 60000
-          )} minutes.`,
-          timestamp: Date.now(),
-        });
-
-        continue;
-      }
-
-      if (!pendingConfirmations[roomCode]) {
-        pendingConfirmations[roomCode] = {};
-      }
-
-      if (pendingConfirmations[roomCode][userId]) {
-        clearTimeout(pendingConfirmations[roomCode][userId]);
-      }
-
-      pendingConfirmations[roomCode][userId] = setTimeout(
-        async () => {
-          const stillStationary = await redis.get(stationaryKey);
-          const latestLocation =
-  lastLocationUpdate.get(socketId);
-
-const currentSocketId =
-  userSocketMap.get(userId);
-
-if (
-  currentSocketId !== socketId ||
-  !latestLocation ||
-  Date.now() - latestLocation.ts > 30000
-) {
-  await redis.set(stationaryKey, "false");
-
-  delete pendingConfirmations[roomCode][userId];
-
-  return;
-}
-
-          if (stillStationary !== "true") {
-            delete pendingConfirmations[roomCode][userId];
-            return;
-          }
-
-          if (!pendingConfirmations[roomCode]?.[userId]) {
-            return;
-          }
-
-          if (process.env.ENABLE_AUTO_SOS !== "true") {
-  await redis.set(stationaryKey, "false");
-
-  delete pendingConfirmations[roomCode][userId];
-
-  return;
-}
-          const sosPipe = redis.pipeline();
-          applySosState(sosPipe, roomCode, userId, true);
-          await sosPipe.exec();
-
-          console.log(
-            `🚨 stationary timeout -> auto SOS for room=${roomCode}, user=${username}, userId=${userId}`
-          );
-
-          io.to(roomCode).emit("user-sos", {
-            socketId,
-            username,
-            userId,
-          });
-
-          io.to(roomCode).emit("room-message", {
-            from: "System",
-            type: "sos",
-            content: `🚨 ${username} is unresponsive and may need help!`,
-            timestamp: Date.now(),
-          });
-
-          io.to(roomCode).emit("chat-message", {
-            id: crypto.randomUUID(),
-            sender: "System",
-            senderId: "system",
-            content: `🚨 ${username} is unresponsive and may need help!`,
-            type: "sos",
-            timestamp: Date.now(),
-          });
-
-          delete pendingConfirmations[roomCode][userId];
-        },
-        STATIONARY_CONFIRM_TIMEOUT
-      );
-    }
-
-    if (toStationary.length) {
-      const setPipe = redis.pipeline();
-
-      for (const key of toStationary) {
-        setPipe.set(key, "true");
-      }
-
-      await setPipe.exec();
-    }
-  }
-}, 30 * 1000);
 
 
 // ==========================================
@@ -1217,6 +1037,11 @@ let sosUserIds = joinResults[1]?.[1] || [];
     }
 
     socket.emit("sos-init", sosState);
+socket.emit("sos-users", {
+  roomCode,
+
+  ids: sosUserIds.map(String),
+});
 
     if (!roomCode || !username || !userId) {
       console.warn("⚠ join-room failed:", {
@@ -1481,6 +1306,126 @@ if (!isCurrentSocket()) {
     socket.emit("unread-count", 0);
   });
 
+  // ==========================================
+// VALIDATE ACTIVE SOCKET
+// ==========================================
+
+const isCurrent = () =>
+  Boolean(
+    socket.connected &&
+    socket.data.roomCode &&
+    socket.data.userId &&
+    userSocketMap.get(
+      socket.data.userId
+    ) === socket.id
+  );
+
+// ==========================================
+// INSTALL STATIONARY DETECTION
+// ==========================================
+
+const safety = installStationary(socket, {
+  current: isCurrent,
+
+  waitMs: STATIONARY_THRESHOLD,
+
+  timeoutMs: STATIONARY_CONFIRM_TIMEOUT,
+
+  auto:
+    process.env.ENABLE_AUTO_SOS === "true",
+
+  // Check existing SOS in Redis
+
+  hasSOS: async () => {
+    const value = await redis.get(
+      SOS_KEY(
+        socket.data.roomCode,
+        socket.data.userId
+      )
+    );
+
+    return value === "true";
+  },
+
+  // Activate SOS
+
+  async sendSOS(reason) {
+    const {
+      roomCode,
+      userId,
+      username,
+    } = socket.data;
+
+    const pipe = redis.pipeline();
+
+    applySosState(
+      pipe,
+      roomCode,
+      userId,
+      true
+    );
+
+    const results = await pipe.exec();
+
+    if (!results?.length) {
+      throw new Error(
+        "Unable to save SOS state."
+      );
+    }
+
+    const [error, changed] = results[0];
+
+    if (error) {
+      throw error;
+    }
+
+    // Prevent duplicate broadcasting
+
+    if (!changed) {
+      return;
+    }
+
+    console.log(
+      "🚨 SOS activated:",
+      username,
+      reason
+    );
+
+    // Broadcast SOS to entire group
+
+    io.to(roomCode).emit("user-sos", {
+      roomCode,
+
+      socketId: socket.id,
+
+      username,
+
+      userId,
+
+      reason,
+    });
+
+    const content =
+      reason === "automatic"
+        ? username +
+          " did not answer the safety check. Please check on them."
+        : username +
+          " is requesting help!";
+
+    // Broadcast system message
+
+    io.to(roomCode).emit("room-message", {
+      from: "System",
+
+      type: "sos",
+
+      content,
+
+      timestamp: Date.now(),
+    });
+  },
+});
+
  socket.on("location-update", async ({
   roomCode,
   coords
@@ -1614,6 +1559,15 @@ lastLocationUpdate.set(socket.id, {
 });
 
 // ==========================================
+// PROCESS STATIONARY DETECTION
+// ==========================================
+
+void safety.sample(
+  coords,
+  presenceLocation.ts
+);
+
+// ==========================================
 // IMMEDIATE LIVE LOCATION BROADCAST
 // ==========================================
 
@@ -1648,8 +1602,7 @@ io.to(roomCode).emit("location-update", {
     const currentKey = socket.id;
     const prevKey = `${socket.id}:prev`;
 
-    const prevRaw = await redis.hget(redisKey, prevKey);
-    const prevLoc = prevRaw ? JSON.parse(prevRaw) : null;
+
 
 
 
@@ -1680,185 +1633,56 @@ scheduleGeofence(
   userId
 );
 
+// ==========================================
+// SAVE LATEST LOCATION IN REDIS
+// ==========================================
+
+const locPipe = redis.pipeline();
+
+locPipe.hset(redisKey, {
+  [prevKey]: JSON.stringify(coords),
+
+  [currentKey]: JSON.stringify(coords),
+});
+
+// Refresh location expiry
+
+if (LOCATIONS_TTL_SEC > 0) {
+  locPipe.expire(
+    redisKey,
+    LOCATIONS_TTL_SEC
+  );
+}
+
+// ==========================================
+// REFRESH MEMBER ONLINE STATUS
+// Even when member is stationary
+// ==========================================
+
+locPipe.set(
+  `room:${roomCode}:user:${userId}:status`,
+  "online",
+  "EX",
+  20
+);
+
+await locPipe.exec();
+
+});
 
 
-    let moved = true;
 
-    if (prevLoc) {
-      try {
-        moved = haversine(prevLoc, coords) > 5;
-      } catch {
-        moved = true;
-      }
-    }
+ // ==========================================
+// MANUAL SOS
+// ==========================================
 
-    const locPipe = redis.pipeline();
-
-    locPipe.hset(redisKey, {
-      [prevKey]: JSON.stringify(coords),
-      [currentKey]: JSON.stringify(coords),
-    });
-
-    if (LOCATIONS_TTL_SEC > 0) {
-      locPipe.expire(redisKey, LOCATIONS_TTL_SEC);
-    }
-
-    await locPipe.exec();
-
-    if (moved) {
-      const movePipe = redis.pipeline();
-
-      movePipe.set(
-        `room:${roomCode}:user:${socket.data.userId}:lastMove`,
-        Date.now()
-      );
-
-      movePipe.set(
-        `room:${roomCode}:user:${socket.data.userId}:status`,
-        "online",
-        "EX",
-        20
-      );
-
-      const stationaryKey =
-        `room:${roomCode}:user:${socket.data.userId}:stationary`;
-
-      movePipe.get(stationaryKey);
-
-      const moveResults = await movePipe.exec();
-      const wasStationary = moveResults[2]?.[1];
-
-      if (wasStationary === "true") {
-
-  // Cancel pending stationary confirmation
-  const timer =
-    pendingConfirmations[roomCode]?.[userId];
-
-  if (timer) {
-    clearTimeout(timer);
-
-    delete pendingConfirmations[roomCode][userId];
+socket.on("manual-sos", () => {
+  if (!isCurrent()) {
+    return;
   }
 
-  // Clear stationary status only
-  await redis.set(
-    stationaryKey,
-    "false"
-  );
-
-  io.to(roomCode).emit("user-stationary-cleared", {
-    socketId: socket.id,
-    username: socket.data.username,
-    userId,
-  });
-
-  io.to(roomCode).emit("room-message", {
-    from: "System",
-    type: "info",
-    content: `${socket.data.username} is moving again.`,
-    timestamp: Date.now(),
-  });
-}
-    }
-
-
-
-  });
-
-  socket.on("stationary-response", async ({ roomCode, response }) => {
-    const { userId, username } = socket.data;
-
-    if (!roomCode || !userId) return;
-
-    console.log(
-      `[stationary] response from user=${username}, room=${roomCode}, response=${response}`
-    );
-
-    if (pendingConfirmations[roomCode]?.[userId]) {
-      clearTimeout(pendingConfirmations[roomCode][userId]);
-      delete pendingConfirmations[roomCode][userId];
-    }
-
-    const stationaryKey =
-      `room:${roomCode}:user:${userId}:stationary`;
-
-    if (response === "yes") {
-      const okPipe = redis.pipeline();
-
-      
-      okPipe.set(stationaryKey, "false");
-      okPipe.set(
-        `room:${roomCode}:user:${userId}:lastMove`,
-        Date.now()
-      );
-
-      await okPipe.exec();
-
-      io.to(roomCode).emit("user-stationary-cleared", {
-        socketId: socket.id,
-        username,
-      });
-
-   
-
-      io.to(roomCode).emit("room-message", {
-        from: "System",
-        type: "info",
-        content: `✅ ${username} confirmed they are OK.`,
-        timestamp: Date.now(),
-      });
-    } else {
-      const sosPipe = redis.pipeline();
-
-      applySosState(sosPipe, roomCode, userId, true);
-      await sosPipe.exec();
-
-      io.to(roomCode).emit("user-sos", {
-        socketId: socket.id,
-        username,
-        userId,
-      });
-
-      io.to(roomCode).emit("room-message", {
-        from: "System",
-        type: "sos",
-        content: `🚨 ${username} indicated they need help!`,
-        timestamp: Date.now(),
-      });
-
-      io.to(roomCode).emit("chat-message", {
-        id: crypto.randomUUID(),
-        sender: "System",
-        senderId: "system",
-        content: `🚨 ${username} indicated they need help!`,
-        type: "sos",
-        timestamp: Date.now(),
-      });
-    }
-  });
-
-  socket.on("manual-sos", async ({ roomCode }) => {
-    const { userId, username } = socket.data;
-
-    if (!roomCode || !userId) return;
-
-    const sosPipe = redis.pipeline();
-    applySosState(sosPipe, roomCode, userId, true);
-    await sosPipe.exec();
-
-    io.to(roomCode).emit("user-sos", {
-      socketId: socket.id,
-      username,
-      userId,
-    });
-
-    io.to(roomCode).emit("room-message", {
-      from: "System",
-      type: "sos",
-      content: `🚨 ${username} is requesting help!`,
-      timestamp: Date.now(),
-    });
-  });   
+  void safety.raise("manual");
+}); 
 
   // ==========================================
 // UPDATE GEOFENCE RADIUS
@@ -2081,30 +1905,66 @@ socket.on("get-geofence-state", async () => {
     io.to(roomCode).emit("chat-message", chatMessage);
   });
 
-  socket.on("clear-sos", ({ roomCode }) => {
-    if (!roomCode || !socket.data.username) return;
+  // ==========================================
+// CLEAR ACTIVE SOS
+// ==========================================
 
-    const { userId } = socket.data;
+socket.on("clear-sos", async () => {
+  if (!isCurrent()) {
+    return;
+  }
 
-    if (userId) {
-      const clearPipe = redis.pipeline();
+  const {
+    roomCode,
+    userId,
+    username,
+  } = socket.data;
 
-      applySosState(clearPipe, roomCode, userId, false);
-      clearPipe.exec().catch((error) => {
-        console.error("Failed to clear SOS state:", error);
-      });
+  try {
+    const pipe = redis.pipeline();
+
+    applySosState(
+      pipe,
+      roomCode,
+      userId,
+      false
+    );
+
+    const results = await pipe.exec();
+
+    if (!results?.length) {
+      throw new Error(
+        "Unable to clear SOS."
+      );
+    }
+
+    const [error] = results[0];
+
+    if (error) {
+      throw error;
     }
 
     io.to(roomCode).emit("user-sos-cleared", {
+      roomCode,
+
       socketId: socket.id,
-      username: socket.data.username,
-      userId: socket.data.userId,
+
+      username,
+
+      userId,
     });
 
     console.log(
-      `✅ SOS cleared for ${socket.data.username} in room ${roomCode}`
+      "✅ SOS cleared:",
+      username
     );
-  });
+  } catch (error) {
+    console.error(
+      "Clear SOS failed:",
+      error
+    );
+  }
+});
 
   const HAZARD_TTL = 5 * 60 * 1000;
 
@@ -2211,17 +2071,10 @@ socket.on("get-geofence-state", async () => {
       userId
     );
 
-    if (pendingConfirmations[roomCode]?.[userId]) {
-      clearTimeout(pendingConfirmations[roomCode][userId]);
-      delete pendingConfirmations[roomCode][userId];
-    }
+  
 
     
 
-    disconnectPipe.set(
-      `room:${roomCode}:user:${userId}:stationary`,
-      "false"
-    );
 
     io.to(roomCode).emit("user-left", {
       socketId: socket.id,
@@ -2246,7 +2099,10 @@ socket.on("get-geofence-state", async () => {
 
     await disconnectPipe.exec();
   });
-});
+
+
+  });
+
 
 (async () => {
   try {

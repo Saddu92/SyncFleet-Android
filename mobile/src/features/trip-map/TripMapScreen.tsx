@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 
 import {
   View,
@@ -58,6 +58,7 @@ import { MembersPanel } from "./MembersPanel";
 import { GeofenceToast } from "./GeofenceToast";
 import { NavigationBanner } from "./NavigationBanner";
 import { TripBottomPanel } from "./TripBottomPanel";
+import { StationaryPrompt } from "./StationaryPrompt";
 
 // ==========================================
 // MAIN TRIP MAP SCREEN
@@ -278,7 +279,7 @@ export default function TripMapScreen({
   function focusMemberOnMap(
     member: RoomMember
   ) {
-    if (!member.online || !mapLoaded) {
+    if (!mapLoaded) {
       return;
     }
 
@@ -363,12 +364,13 @@ export default function TripMapScreen({
     }
 
     const points: Coordinate[] = others
-      .filter(
-        (member) =>
-          now - member.receivedAt <=
-            GPS_STALE_MS ||
-          sosUsers[member.userId ?? ""]
-      )
+     .filter(
+  (member) =>
+    member.isDisconnected ||
+    now - member.receivedAt <=
+      GPS_STALE_MS ||
+    sosUsers[member.userId ?? ""]
+) 
       .map((member) => ({
         latitude: member.coords.lat,
         longitude: member.coords.lng,
@@ -594,13 +596,30 @@ export default function TripMapScreen({
 
         {/* OTHER GROUP MEMBERS */}
 
-        {others.map((member) => (
-          <MemberMarker
-            key={member.socketId}
-            member={member}
-            badge={memberStyle(member)}
-          />
-        ))}
+      {/* OTHER GROUP MEMBERS */}
+
+{others.map((member) =>
+  sosUsers[member.userId ?? ""] ? (
+    <BlinkingSOS
+      key={member.socketId}
+      coordinate={{
+        latitude: member.coords.lat,
+        longitude: member.coords.lng,
+      }}
+      title={member.username}
+      description="🚨 SOS Active"
+    />
+  ) : (
+    <MemberMarker
+      key={member.socketId}
+      member={member}
+      badge={memberStyle(member)}
+    />
+  )
+)}
+
+        {/* Separate badges stay upright when the navigation arrow rotates. */}
+   
 
         {/* CACHED GPS POSITION */}
 
@@ -617,42 +636,53 @@ export default function TripMapScreen({
 
         {/* CURRENT USER NAVIGATION ARROW */}
 
-        {fix && (
-          <Marker
-            coordinate={{
-              latitude: fix.latitude,
-              longitude: fix.longitude,
-            }}
-            anchor={{
-              x: 0.5,
-              y: 0.5,
-            }}
-            title="You"
-            flat={false}
-            rotation={follow ? 0 : heading}
-            zIndex={100}
-          >
-            <View
-              collapsable={false}
-              style={[
-                styles.myMarker,
-                {
-                  borderColor:
-                    sosUsers[currentUserId ?? ""]
-                      ? "#EF4444"
-                      : mineOutside
-                        ? "#FACC15"
-                        : "#FFFFFF",
-                },
-              ]}
-            >
-              <Text style={styles.myArrow}>
-                ▲
-              </Text>
-            </View>
-          </Marker>
-        )}
+       {/* CURRENT USER NAVIGATION ARROW */}
+
+{fix && (
+  sosUsers[currentUserId ?? ""] ? (
+    <BlinkingSOS
+      coordinate={{
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+      }}
+      title="You"
+      description="🚨 SOS Active"
+    />
+  ) : (
+    <Marker
+      coordinate={{
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+      }}
+      anchor={{
+        x: 0.5,
+        y: 0.5,
+      }}
+      title="You"
+      flat={false}
+      rotation={follow ? 0 : heading}
+      zIndex={100}
+    >
+      <View
+        collapsable={false}
+        style={[
+          styles.myMarker,
+          {
+            borderColor: mineOutside
+              ? "#FACC15"
+              : "#FFFFFF",
+          },
+        ]}
+      >
+        <Text style={styles.myArrow}>
+          ▲
+        </Text>
+      </View>
+    </Marker>
+  )
+)}
       </MapView>
+      <StationaryPrompt roomCode={roomCode} />
 
       {/* NAVIGATION INSTRUCTIONS */}
 
@@ -748,5 +778,64 @@ export default function TripMapScreen({
         }}
       />
     </View>
+  );
+}
+
+
+function BlinkingSOS({
+  coordinate,
+  title,
+  description,
+}: {
+  coordinate: Coordinate;
+  title: string;
+  description: string;
+}) {
+  const [visible, setVisible] = useState(true);
+
+  useEffect(() => {
+    console.log("🚨 SOS blinking started");
+
+    const timer = setInterval(() => {
+      setVisible((previous) => !previous);
+    }, 500);
+
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <Marker
+      coordinate={coordinate}
+      title={title}
+      description={description}
+      opacity={visible ? 1 : 0.25}
+      anchor={{ x: 0.5, y: 0.5 }}
+      zIndex={500}
+      tracksViewChanges={false}
+    >
+      <View
+        collapsable={false}
+        style={{
+          width: 48,
+          height: 48,
+          borderRadius: 24,
+          backgroundColor: "#DC2626",
+          borderWidth: 3,
+          borderColor: "#FFFFFF",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Text
+          style={{
+            color: "#FFFFFF",
+            fontSize: 13,
+            fontWeight: "900",
+          }}
+        >
+          SOS
+        </Text>
+      </View>
+    </Marker>
   );
 }
