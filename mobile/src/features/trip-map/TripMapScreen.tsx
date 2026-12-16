@@ -1,0 +1,752 @@
+import { useState, useMemo } from "react";
+
+import {
+  View,
+  Text,
+  ActivityIndicator,
+  Pressable,
+} from "react-native";
+
+import { Stack, router } from "expo-router";
+
+import MapView, {
+  Circle,
+  Marker,
+  Polyline,
+  PROVIDER_GOOGLE,
+} from "react-native-maps";
+
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import {
+  type Coordinate,
+  getForwardCoordinate,
+  getRemainingRoute,
+} from "../../services/navigation";
+
+import { socket } from "../../services/socket";
+
+import { GPS_STALE_MS } from "./map.config";
+
+import { styles } from "./map.styles";
+
+import type {
+  MemberLocation,
+  RoomMember,
+} from "./map.types";
+
+// ==========================================
+// CUSTOM HOOKS
+// ==========================================
+
+import { useTrip } from "./useTrip";
+import { useGPS } from "./useGPS";
+import { useTripNavigation } from "./useTripNavigation";
+import { useDrivingCamera } from "./useDrivingCamera";
+import { useTripSocket } from "./useTripSocket";
+
+// ==========================================
+// UI COMPONENTS
+// ==========================================
+
+import {
+  MemberMarker,
+  getMemberBadge,
+} from "./MemberMarker";
+
+import { MembersPanel } from "./MembersPanel";
+import { GeofenceToast } from "./GeofenceToast";
+import { NavigationBanner } from "./NavigationBanner";
+import { TripBottomPanel } from "./TripBottomPanel";
+
+// ==========================================
+// MAIN TRIP MAP SCREEN
+// ==========================================
+
+type Props = {
+  roomCode: string;
+};
+
+export default function TripMapScreen({
+  roomCode,
+}: Props) {
+  const insets = useSafeAreaInsets();
+
+  // ==========================================
+  // LOCAL UI STATE
+  // ==========================================
+
+  const [follow, setFollow] = useState(true);
+
+  const [showMembers, setShowMembers] =
+    useState(false);
+
+  // ==========================================
+  // TRIP DATA
+  // ==========================================
+
+  const {
+    trip,
+    loading,
+    error: tripError,
+  } = useTrip(roomCode);
+
+  // ==========================================
+  // GPS TRACKING
+  // ==========================================
+
+  const {
+    now,
+    fix,
+    preview,
+    myLocation,
+    gpsError,
+    retryGPS,
+  } = useGPS();
+
+  // ==========================================
+  // SOCKET AND GEOFENCE SESSION
+  // ==========================================
+
+  const session = useTripSocket(
+    roomCode,
+    fix,
+    now
+  );
+
+  const {
+    error: joinError,
+    memberLocations,
+    onlineCount,
+    others,
+    sosUsers,
+    leadership,
+    geofence,
+    checkedAt,
+    mineOutside,
+    currentUserId,
+    notices,
+    setNotices,
+    socketConnected,
+    roomJoined,
+  } = session;
+
+  const error = tripError || joinError;
+
+  // ==========================================
+  // NAVIGATION
+  // ==========================================
+
+  const {
+    route,
+    progress,
+    status,
+    retryNow,
+  } = useTripNavigation(
+    trip?.destination,
+    fix
+  );
+
+  const road = useMemo(
+    () => route?.coordinates ?? [],
+    [route]
+  );
+
+  // Show remaining route while driving
+
+  const visibleRoad = useMemo(() => {
+    if (!route) return [];
+
+    if (!follow) {
+      return route.coordinates;
+    }
+
+    if (!progress || progress.isOffRoute) {
+      return [];
+    }
+
+    return getRemainingRoute(
+      route,
+      progress
+    );
+  }, [route, progress, follow]);
+
+  // ==========================================
+  // DRIVING CAMERA
+  // ==========================================
+
+  const {
+    mapRef,
+    mapLoaded,
+    setMapLoaded,
+    heading,
+  } = useDrivingCamera(
+    fix,
+    preview,
+    progress,
+    visibleRoad,
+    follow
+  );
+
+  // ==========================================
+  // MEMBER MARKER STYLE
+  // ==========================================
+
+  const memberStyle = (
+    member: MemberLocation
+  ) =>
+    getMemberBadge(
+      member,
+      now,
+      leadership,
+      sosUsers,
+      checkedAt
+    );
+
+  // ==========================================
+  // LOADING SCREEN
+  // ==========================================
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <Stack.Screen
+          options={{ headerShown: false }}
+        />
+
+        <ActivityIndicator
+          size="large"
+          color="#00684E"
+        />
+
+        <Text style={styles.loadingText}>
+          Loading SyncFleet…
+        </Text>
+      </View>
+    );
+  }
+
+  // ==========================================
+  // ERROR SCREEN
+  // ==========================================
+
+  if (
+    error ||
+    !trip?.source ||
+    !trip?.destination
+  ) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.errorText}>
+          {error || "Trip unavailable"}
+        </Text>
+
+        <Pressable
+          style={styles.greenButton}
+          onPress={() => router.back()}
+        >
+          <Text style={styles.whiteText}>
+            Go back
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  // ==========================================
+  // SOURCE AND DESTINATION
+  // ==========================================
+
+  const source = trip.source;
+
+  const destination = trip.destination;
+
+  const start = {
+    latitude: source.lat,
+    longitude: source.lon,
+  };
+
+  const end = {
+    latitude: destination.lat,
+    longitude: destination.lon,
+  };
+
+  // ==========================================
+  // FOCUS INDIVIDUAL MEMBER
+  // ==========================================
+
+  function focusMemberOnMap(
+    member: RoomMember
+  ) {
+    if (!member.online || !mapLoaded) {
+      return;
+    }
+
+    // Current user
+
+    if (member.socketId === socket.id) {
+      if (!fix) return;
+
+      setFollow(true);
+      setShowMembers(false);
+
+      return;
+    }
+
+    // Other group members
+
+    const coords =
+      memberLocations[member.socketId]?.coords;
+
+    if (!coords) return;
+
+    setFollow(false);
+    setShowMembers(false);
+
+    mapRef.current?.animateCamera(
+      {
+        center: {
+          latitude: coords.lat,
+          longitude: coords.lng,
+        },
+        pitch: 0,
+        heading: 0,
+        zoom: 17,
+      },
+      {
+        duration: 600,
+      }
+    );
+  }
+
+  // ==========================================
+  // COMPLETE ROUTE OVERVIEW
+  // ==========================================
+
+  function overview() {
+    if (!mapLoaded) return;
+
+    setFollow(false);
+    setShowMembers(false);
+
+    const points: Coordinate[] = [
+      start,
+      end,
+      ...road,
+    ];
+
+    if (fix) {
+      points.push({
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+      });
+    }
+
+    mapRef.current?.fitToCoordinates(points, {
+      edgePadding: {
+        top: 170,
+        left: 45,
+        right: 45,
+        bottom: 165 + insets.bottom,
+      },
+      animated: true,
+    });
+  }
+
+  // ==========================================
+  // GROUP OVERVIEW
+  // ==========================================
+
+  function groupView() {
+    if (!mapLoaded || !mapRef.current) {
+      return;
+    }
+
+    const points: Coordinate[] = others
+      .filter(
+        (member) =>
+          now - member.receivedAt <=
+            GPS_STALE_MS ||
+          sosUsers[member.userId ?? ""]
+      )
+      .map((member) => ({
+        latitude: member.coords.lat,
+        longitude: member.coords.lng,
+      }));
+
+    // Include current user
+
+    if (fix) {
+      points.push({
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+      });
+    }
+
+    // Include entire geofence boundary
+
+    if (
+      geofence &&
+      leadership?.phase === "ACTIVE"
+    ) {
+      const center = {
+        latitude: geofence.lat,
+        longitude: geofence.lng,
+      };
+
+      for (const direction of [
+        0, 90, 180, 270,
+      ]) {
+        points.push(
+          getForwardCoordinate(
+            center,
+            direction,
+            geofence.radius
+          )
+        );
+      }
+    }
+
+    // No GPS available
+
+    if (!points.length) {
+      setNotices((previous) => [
+        ...previous,
+        {
+          userId: "",
+          kind: "ERROR",
+          message: "Waiting for group GPS.",
+        },
+      ]);
+
+      return;
+    }
+
+    setFollow(false);
+    setShowMembers(false);
+
+    mapRef.current.setCamera({
+      pitch: 0,
+      heading: 0,
+    });
+
+    // All users at same location
+
+    const sameLocation = points.every(
+      (point) =>
+        point.latitude === points[0].latitude &&
+        point.longitude === points[0].longitude
+    );
+
+    if (sameLocation) {
+      mapRef.current.animateCamera(
+        {
+          center: points[0],
+          zoom: 16,
+          pitch: 0,
+          heading: 0,
+        },
+        {
+          duration: 500,
+        }
+      );
+
+      return;
+    }
+
+    // Fit group members in camera
+
+    mapRef.current.fitToCoordinates(points, {
+      edgePadding: {
+        top: 175,
+        bottom: 160 + insets.bottom,
+        left: 45,
+        right: 45,
+      },
+      animated: true,
+    });
+  }
+
+  // ==========================================
+  // MAP UI
+  // ==========================================
+
+  return (
+    <View
+      style={[
+        styles.container,
+        {
+          marginTop: insets.top,
+        },
+      ]}
+    >
+      <Stack.Screen
+        options={{ headerShown: false }}
+      />
+
+      {/* GOOGLE MAP */}
+
+      <MapView
+        ref={mapRef}
+        provider={PROVIDER_GOOGLE}
+        style={styles.map}
+        initialRegion={{
+          latitude:
+            fix?.latitude ??
+            preview?.coords.latitude ??
+            start.latitude,
+
+          longitude:
+            fix?.longitude ??
+            preview?.coords.longitude ??
+            start.longitude,
+
+          latitudeDelta: 0.025,
+          longitudeDelta: 0.025,
+        }}
+        onMapReady={() => setMapLoaded(true)}
+        onPanDrag={() => setFollow(false)}
+        onRegionChangeComplete={(_, details) => {
+          if (details?.isGesture) {
+            setFollow(false);
+          }
+        }}
+        showsUserLocation={false}
+        showsMyLocationButton={false}
+        showsCompass={false}
+        showsTraffic={false}
+        showsBuildings={true}
+        toolbarEnabled={false}
+        rotateEnabled={true}
+        pitchEnabled={true}
+        zoomEnabled={true}
+      >
+        {/* ROUTE WHITE OUTLINE */}
+
+        {visibleRoad.length > 1 && (
+          <Polyline
+            coordinates={visibleRoad}
+            strokeColor="#FFFFFF"
+            strokeWidth={10}
+            lineCap="round"
+            lineJoin="round"
+            zIndex={2}
+          />
+        )}
+
+        {/* MAIN NAVIGATION ROUTE */}
+
+        {visibleRoad.length > 1 && (
+          <Polyline
+            coordinates={visibleRoad}
+            strokeColor="#2563EB"
+            strokeWidth={6}
+            lineCap="round"
+            lineJoin="round"
+            zIndex={3}
+          />
+        )}
+
+        {/* SHARED GEOFENCE */}
+
+        {geofence &&
+          leadership?.phase === "ACTIVE" && (
+            <Circle
+              center={{
+                latitude: geofence.lat,
+                longitude: geofence.lng,
+              }}
+              radius={geofence.radius}
+              fillColor={
+                mineOutside
+                  ? "#FACC1518"
+                  : "#10B98112"
+              }
+              strokeColor={
+                mineOutside
+                  ? "#EAB308"
+                  : "#10B981BB"
+              }
+              strokeWidth={2}
+              zIndex={1}
+            />
+          )}
+
+        {/* SOURCE MARKER */}
+
+        {!follow && (
+          <Marker
+            coordinate={start}
+            title="Trip start"
+            description={source.displayName}
+            pinColor="green"
+          />
+        )}
+
+        {/* DESTINATION MARKER */}
+
+        <Marker
+          coordinate={end}
+          title="Destination"
+          description={destination.displayName}
+          pinColor="red"
+        />
+
+        {/* OTHER GROUP MEMBERS */}
+
+        {others.map((member) => (
+          <MemberMarker
+            key={member.socketId}
+            member={member}
+            badge={memberStyle(member)}
+          />
+        ))}
+
+        {/* CACHED GPS POSITION */}
+
+        {preview && !fix && (
+          <Marker
+            coordinate={{
+              latitude: preview.coords.latitude,
+              longitude: preview.coords.longitude,
+            }}
+            title="Last known position"
+            pinColor="gray"
+          />
+        )}
+
+        {/* CURRENT USER NAVIGATION ARROW */}
+
+        {fix && (
+          <Marker
+            coordinate={{
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+            }}
+            anchor={{
+              x: 0.5,
+              y: 0.5,
+            }}
+            title="You"
+            flat={false}
+            rotation={follow ? 0 : heading}
+            zIndex={100}
+          >
+            <View
+              collapsable={false}
+              style={[
+                styles.myMarker,
+                {
+                  borderColor:
+                    sosUsers[currentUserId ?? ""]
+                      ? "#EF4444"
+                      : mineOutside
+                        ? "#FACC15"
+                        : "#FFFFFF",
+                },
+              ]}
+            >
+              <Text style={styles.myArrow}>
+                ▲
+              </Text>
+            </View>
+          </Marker>
+        )}
+      </MapView>
+
+      {/* NAVIGATION INSTRUCTIONS */}
+
+      <NavigationBanner
+        fix={fix}
+        gpsError={gpsError}
+        preview={!!preview}
+        myLocation={myLocation}
+        progress={progress}
+        status={status}
+        roomCode={roomCode}
+        retryNow={retryNow}
+        retryGPS={retryGPS}
+      />
+
+      {/* TOP ACTION BUTTONS */}
+
+      <View style={styles.actionRow}>
+        <Pressable
+          style={styles.exitButton}
+          onPress={() => router.back()}
+        >
+          <Text style={styles.exitText}>
+            ‹ Exit
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={styles.groupButton}
+          onPress={groupView}
+          disabled={!mapLoaded}
+        >
+          <Text style={styles.whiteText}>
+            Group
+          </Text>
+        </Pressable>
+
+        <View style={{ flex: 1 }} />
+
+        <Pressable
+          style={styles.membersButton}
+          onPress={() =>
+            setShowMembers(
+              (visible) => !visible
+            )
+          }
+        >
+          <Text style={styles.whiteText}>
+            {showMembers
+              ? "Close"
+              : "Members (" + onlineCount + ")"}
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* GEOFENCE NOTIFICATIONS */}
+
+      <GeofenceToast
+        currentNotice={notices[0]}
+        setNotices={setNotices}
+      />
+
+      {/* MEMBERS PANEL */}
+
+      {showMembers && (
+        <MembersPanel
+          session={session}
+          fix={fix}
+          memberStyle={memberStyle}
+          focusMemberOnMap={focusMemberOnMap}
+        />
+      )}
+
+      {/* BOTTOM TRAVEL DASHBOARD */}
+
+      <TripBottomPanel
+        fix={fix}
+        progress={progress}
+        status={status}
+        socketConnected={socketConnected}
+        roomJoined={roomJoined}
+        mineOutside={mineOutside}
+        otherCount={others.length}
+        mapLoaded={mapLoaded}
+        follow={follow}
+        onToggle={() => {
+          if (follow) {
+            overview();
+          } else {
+            setShowMembers(false);
+            setFollow(true);
+          }
+        }}
+      />
+    </View>
+  );
+}
