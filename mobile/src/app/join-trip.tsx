@@ -1,31 +1,56 @@
+import { useState } from "react";
 
 import {
-  ActivityIndicator,
   Alert,
-  StyleSheet,
   Text,
-  TextInput,
-  TouchableOpacity,
   View,
+  StyleSheet,
+  TextInput,
 } from "react-native";
+
 import { router } from "expo-router";
-import { useState } from "react";
+
+import { Ionicons } from "@expo/vector-icons";
+
 import { joinRoom } from "../services/room";
 
-export default function JoinTripScreen() {
-  const [roomCode, setRoomCode] = useState("");
-  const [loading, setLoading] = useState(false);
+import {
+  BackButton,
+  FormScreen,
+  PrimaryButton,
+  formStyles,
+  colors,
+} from "../components/FormUI";
 
-  const handleJoinTrip = async () => {
+export default function JoinTripScreen() {
+  const [roomCode, setRoomCode] =
+    useState("");
+
+  const [loading, setLoading] =
+    useState(false);
+
+  const [focused, setFocused] =
+    useState(false);
+
+  function goBack() {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/home");
+    }
+  }
+
+  async function handleJoinTrip() {
+    if (loading) return;
+
     const code = roomCode.trim().toUpperCase();
 
-    if (!code) {
-      Alert.alert("Missing Code", "Please enter the trip code.");
-      return;
-    }
-
     if (code.length !== 6) {
-      Alert.alert("Invalid Code", "The trip code must contain 6 characters.");
+      Alert.alert(
+        "Invalid trip code",
+        "Please enter a 6-character trip code."
+      );
+
       return;
     }
 
@@ -34,146 +59,175 @@ export default function JoinTripScreen() {
 
       const data = await joinRoom(code);
 
-      console.log("JOIN ROOM RESPONSE:", data);
-
       Alert.alert(
-        "Trip Joined!",
-        `You successfully joined trip ${data.roomCode || code}.`,
+        "Trip joined!",
+        `You successfully joined trip ${
+          data.roomCode || code
+        }.`,
         [
           {
-            text: "OK",
-            onPress: () => router.replace("/home"),
+            text: "Continue",
+            onPress: () =>
+              router.replace("/home"),
           },
         ]
       );
     } catch (error: any) {
-      console.log(
-        "JOIN TRIP ERROR:",
-        error.response?.data || error.message
-      );
-
-      const message =
+      Alert.alert(
+        "Unable to join trip",
         error.response?.data?.message ||
-        "Could not join this trip. Please check the code and try again.";
-
-      Alert.alert("Join Trip Failed", message);
+          "Please check your trip code and try again."
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   return (
-    <View style={styles.container}>
-      <TouchableOpacity
-        style={styles.backButton}
-        onPress={() => router.back()}
+    <FormScreen>
+      <BackButton
+        onPress={goBack}
         disabled={loading}
-      >
-        <Text style={styles.backText}>← Back</Text>
-      </TouchableOpacity>
+      />
 
-      <View style={styles.header}>
-        <Text style={styles.title}>Join Trip</Text>
-        <Text style={styles.subtitle}>
-          Enter the code shared by your trip organizer.
+      <View style={formStyles.iconBox}>
+        <Ionicons
+          name="people-outline"
+          size={32}
+          color={colors.primary}
+        />
+      </View>
+
+      <Text style={formStyles.title}>
+        Join a trip
+      </Text>
+
+      <Text style={formStyles.subtitle}>
+        Enter the invitation code shared by your
+        trip organizer.
+      </Text>
+
+      <View style={styles.labelRow}>
+        <Text style={styles.label}>
+          Trip code
+        </Text>
+
+        <Text
+          style={[
+            styles.counter,
+            roomCode.length === 6 && {
+              color: colors.primary,
+            },
+          ]}
+        >
+          {roomCode.length}/6
         </Text>
       </View>
 
-      <View style={styles.form}>
-        <Text style={styles.label}>Trip Code</Text>
+      <TextInput
+        accessibilityLabel="Trip code"
+        style={[
+          styles.codeInput,
+          focused && styles.focused,
+        ]}
+        value={roomCode}
+        placeholder="JM7S91"
+        placeholderTextColor="#B6C2D0"
+        selectionColor={colors.primary}
+        onChangeText={(text) =>
+          setRoomCode(
+            text
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, "")
+              .slice(0, 6)
+          )
+        }
+        autoCapitalize="characters"
+        autoCorrect={false}
+        autoComplete="off"
+        editable={!loading}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        returnKeyType="done"
+        onSubmitEditing={handleJoinTrip}
+      />
 
-        <TextInput
-          style={styles.input}
-          placeholder="Example: JM7S91"
-          value={roomCode}
-          onChangeText={(text) =>
-            setRoomCode(text.toUpperCase().replace(/[^A-Z0-9]/g, ""))
-          }
-          autoCapitalize="characters"
-          autoCorrect={false}
-          maxLength={6}
-          editable={!loading}
+      <PrimaryButton
+        title="Join trip"
+        loading={loading}
+        onPress={handleJoinTrip}
+      />
+
+      <View style={styles.infoBox}>
+        <Ionicons
+          name="information-circle-outline"
+          size={21}
+          color={colors.primary}
         />
 
-        <TouchableOpacity
-          style={[styles.button, loading && styles.buttonDisabled]}
-          onPress={handleJoinTrip}
-          disabled={loading}
-        >
-          {loading ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <Text style={styles.buttonText}>Join Trip</Text>
-          )}
-        </TouchableOpacity>
+        <Text style={styles.infoText}>
+          Ask your trip organizer for the
+          6-character invitation code.
+        </Text>
       </View>
-    </View>
+    </FormScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    padding: 24,
-    backgroundColor: "#F8FAFC",
+  labelRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 10,
   },
-  backButton: {
-    marginTop: 20,
-    marginBottom: 40,
-  },
-  backText: {
-    fontSize: 16,
-    color: "#2563EB",
-    fontWeight: "600",
-  },
-  header: {
-    marginBottom: 40,
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: "700",
-    color: "#0F172A",
-  },
-  subtitle: {
-    marginTop: 8,
-    fontSize: 16,
-    lineHeight: 24,
-    color: "#64748B",
-  },
-  form: {
-    width: "100%",
-  },
+
   label: {
     fontSize: 15,
+    color: colors.text,
     fontWeight: "600",
-    color: "#334155",
-    marginBottom: 8,
   },
-  input: {
-    height: 58,
-    borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 12,
-    paddingHorizontal: 16,
+
+  counter: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+
+  codeInput: {
+    minHeight: 72,
+    borderRadius: 18,
     backgroundColor: "#FFFFFF",
-    fontSize: 20,
-    letterSpacing: 3,
+    borderColor: colors.border,
+    borderWidth: 1.5,
+    fontSize: 27,
+    fontWeight: "700",
     textAlign: "center",
+    letterSpacing: 7,
+    color: colors.heading,
+    marginBottom: 18,
+    paddingHorizontal: 10,
   },
-  button: {
-    height: 56,
-    borderRadius: 14,
-    backgroundColor: "#2563EB",
+
+  focused: {
+    borderColor: colors.primary,
+    backgroundColor: "#F5FFFA",
+  },
+
+  infoBox: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    backgroundColor: "#ECFDF5",
+    padding: 16,
+    borderRadius: 15,
     marginTop: 24,
+    gap: 10,
   },
-  buttonDisabled: {
-    opacity: 0.7,
-  },
-  buttonText: {
-    color: "#FFFFFF",
-    fontSize: 17,
-    fontWeight: "600",
+
+  infoText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 20,
+    color: "#065F46",
   },
 });

@@ -28,10 +28,19 @@ import { socket } from "../../services/socket";
 
 import { useGeofence } from "./useGeofence";
 
+import {
+  createLocationSender,
+  type GPSReceiver,
+} from "../../services/locationSender";
+
 export function useTripSocket(
   roomCode: string,
   fix: GPSLocation | null,
-  now: number
+  now: number,
+
+  gpsSenderRef?: {
+    current: GPSReceiver | null;
+  }
 ) {
   // ========================================
   // SOCKET STATES
@@ -82,6 +91,18 @@ export function useTripSocket(
     let active = true;
 
     if (!roomCode) return;
+
+    // ==========================================
+// DIRECT LOCATION SENDER
+// ==========================================
+
+const locationSender =
+  createLocationSender(roomCode);
+
+if (gpsSenderRef) {
+  gpsSenderRef.current =
+    locationSender.push;
+}
 
     const gpsOrder: Record<string, number> = {};
 
@@ -152,6 +173,7 @@ export function useTripSocket(
       payload: { message?: string }
     ) => {
       if (!active) return;
+       locationSender.disconnected();
 
       setRoomJoined(false);
 
@@ -160,6 +182,7 @@ export function useTripSocket(
         "Unable to join this trip."
       );
     };
+   
 
     const handleConnectError = () => {
       setSocketConnected(false);
@@ -181,10 +204,30 @@ const handleRoomUsers = (
     return;
   }
 
+  // Confirm current socket belongs to room
+
+  const isMember = users.some(
+    (member) =>
+      member.socketId === socket.id &&
+      String(member.userId) ===
+        currentUserIdRef.current
+  );
+
+  if (!isMember) {
+    locationSender.disconnected();
+
+    setRoomJoined(false);
+
+    return;
+  }
+
   setError("");
 
   setRoomJoined(true);
 
+  // Enable GPS transmission
+
+  locationSender.joined();
   setRoomMembers((previous) => {
     const updated: Record<string, RoomMember> =
       {};
@@ -560,7 +603,17 @@ const handleUserLeft = (user: {
     // DISCONNECTION HANDLING
     // ======================================
 
-    const handleDisconnect = () => {
+   const handleDisconnect = (reason: string) => {
+  console.log(
+    "🔴 Mobile socket disconnected",
+    "| Reason:",
+    reason,
+    "| Auto reconnect:",
+    socket.active,
+    "| Time:",
+    new Date().toLocaleTimeString()
+  );
+      locationSender.disconnected();
       setSocketConnected(false);
       setRoomJoined(false);
 
@@ -624,6 +677,14 @@ const handleUserLeft = (user: {
 
     return () => {
       active = false;
+      locationSender.stop();
+
+if (
+  gpsSenderRef &&
+  gpsSenderRef.current === locationSender.push
+) {
+  gpsSenderRef.current = null;
+}
 
       socket.off("connect", handleConnect);
 
@@ -661,54 +722,63 @@ const handleUserLeft = (user: {
 
       socket.disconnect();
     };
-  }, [roomCode]);
+  }, [roomCode,gpsSenderRef]);
 
   // ========================================
   // SEND GPS LOCATION TO BACKEND
   // ========================================
 
-  useEffect(() => {
-    if (!socketConnected || !roomJoined) {
-      sent.current = 0;
+ // ========================================
+// LOCATION TRANSMISSION FALLBACK
+// ========================================
 
-      return;
-    }
+useEffect(() => {
+  // Android already uses direct GPS sender
 
-    if (
-      !fix ||
-      !roomCode ||
-      !socket.connected ||
-      Date.now() - fix.timestamp >
-        LOCAL_GPS_STALE_MS
-    ) {
-      return;
-    }
+  if (gpsSenderRef) return;
 
-    // Prevent excessive location transmissions
+  // Preserve existing fallback
 
-    if (
-      Date.now() - sent.current <
-        LOCATION_EMIT_INTERVAL
-    ) {
-      return;
-    }
+  if (!socketConnected || !roomJoined) {
+    sent.current = 0;
 
-    sent.current = Date.now();
+    return;
+  }
 
-    socket.volatile.emit("location-update", {
-      roomCode,
+  if (
+    !fix ||
+    !roomCode ||
+    !socket.connected ||
+    Date.now() - fix.timestamp >
+      LOCAL_GPS_STALE_MS
+  ) {
+    return;
+  }
 
-      coords: {
-        lat: fix.latitude,
-        lng: fix.longitude,
-      },
-    });
-  }, [
-    fix,
+  if (
+    Date.now() - sent.current <
+    LOCATION_EMIT_INTERVAL
+  ) {
+    return;
+  }
+
+  sent.current = Date.now();
+
+  socket.volatile.emit("location-update", {
     roomCode,
-    socketConnected,
-    roomJoined,
-  ]);
+
+    coords: {
+      lat: fix.latitude,
+      lng: fix.longitude,
+    },
+  });
+}, [
+  fix,
+  roomCode,
+  socketConnected,
+  roomJoined,
+  gpsSenderRef,
+]);
 
   // ========================================
   // MERGE LOCATIONS AND GEOFENCE STATUS

@@ -1,29 +1,61 @@
 import mongoose from "mongoose";
-import { genSalt, hash } from "bcryptjs"; // ✅ fixed typo
+import bcrypt from "bcryptjs";
 
-const UserSchema = new mongoose.Schema({ // ✅ capital S
-  name: {
-    type: String,
-    required: true,
+const UserSchema = new mongoose.Schema(
+  {
+    clerkId: {
+      type: String,
+      unique: true,
+      sparse: true,
+    },
+
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 80,
+    },
+
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+    },
+
+    password: {
+      type: String,
+
+      required: function () {
+        return !this.clerkId;
+      },
+
+      minlength: 6,
+    },
   },
-  email: {
-    type: String,
-    required: [true, "Email is required"],
-    unique: true,
-  },
-  password: {
-    type: String,
-    required: [true, "Password is required"],
-  },
+  {
+    timestamps: true,
+  }
+);
+
+UserSchema.pre("save", async function () {
+  if (
+    !this.isModified("password") ||
+    !this.password
+  ) {
+    return;
+  }
+
+  this.password = await bcrypt.hash(
+    this.password,
+    10
+  );
 });
 
-// 🔐 Hash password before saving
-UserSchema.pre("save", async function (next) {
-  if (!this.isModified("password")) return next(); // only hash if changed
-  const salt = await genSalt(10); // 10 is the default salt rounds
-  this.password = await hash(this.password, salt);
-  next();
-});
+const User = mongoose.model(
+  "User",
+  UserSchema
+);
 
-const User = mongoose.model("User", UserSchema); // ✅ singular model name
 export default User;

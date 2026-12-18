@@ -32,6 +32,16 @@ import {
 import {
   installStationary,
 } from "./services/stationary.service.js";
+import { installVoice } from "./services/voice.service.js";
+import { randomUUID } from "node:crypto";
+
+import {
+  saveMessageOnce,
+  validMessageId,
+} from "../Backend/services/messageDedup.service.js";
+import { installHazards } from "../Backend/services/hazard.servics.js";
+
+
 
 // Redis Lua helpers to reduce command count (Upstash-friendly)
 redis.defineCommand("setSosState", {
@@ -928,9 +938,14 @@ socket.emit("geofence-init", {
 // SOCKET HANDLERS
 io.on("connection", (socket) => {
   console.log(`🔌 New client connected: ${socket.id}`);
+  installVoice(io, socket, redis, {
+  historyLimit: CHAT_HISTORY_LIMIT,
+  chatTTL: CHAT_TTL_SEC,
+});
 
   // Authenticate incoming socket events
   installSocketAuth(socket);
+
 
     socket.on("join-room", async ({ roomCode, username, userId }) => {
       try {
@@ -1077,9 +1092,18 @@ socket.data.username = username;
 socket.data.presence = presence;
 
 // Release manager reference on disconnect
-socket.once("disconnect", () => {
-  releasePresenceManager(roomCode, entry);
+// socket.once("disconnect", () => {
+//   releasePresenceManager(roomCode, entry);
+// });
+socket.on("disconnect", async (reason) => {
+  console.log(
+    "🔴 Disconnect reason:",
+    reason,
+    "| Time:",
+    new Date().toLocaleTimeString()
+  )
 });
+
 
 // ==========================================
 // REPLACE OLD SOCKET CONNECTION
@@ -1472,7 +1496,12 @@ const safety = installStationary(socket, {
     lat: coords.lat,
     lng: coords.lng,
   };
-
+console.log(
+  "📍 GPS RECEIVED",
+  "| User:", socket.data.username,
+  "| Time:", new Date().toLocaleTimeString(),
+  "| Socket:", socket.id
+);
     const isCreator = socket.data.isCreator || false;
 
     // Server-side rate limit to reduce Redis load.
@@ -1858,53 +1887,236 @@ socket.on("get-geofence-state", async () => {
   }
 });
 
-    socket.on("chat-message", async ({ roomCode, message }) => {
-    if (!roomCode || !message?.content) return;
+    // ==========================================
+// CHAT MESSAGE — OFFLINE QUEUE SUPPORT
+// ==========================================
 
-    const chatMessage = {
-      id: crypto.randomUUID(),
-      sender: socket.data.username,
-      senderId: socket.data.userId,
-      content: message.content,
-      type: message.type || "text",
-      timestamp: Date.now(),
+socket.on(
+  "chat-message",
+  async (data, ack) => {
+    const reply = (result) => {
+      if (typeof ack === "function") {
+        ack(result);
+      }
     };
 
-    const chatKey = `room:${roomCode}:chat:messages`;
-    const chatPipe = redis.pipeline();
+    try {
+      const {
+        roomCode,
+        message,
+        clientMessageId,
+      } = data ?? {};
 
-    chatPipe.rpush(chatKey, JSON.stringify(chatMessage));
+      const userId = socket.data.userId;
 
-    if (CHAT_HISTORY_LIMIT > 0) {
-      chatPipe.ltrim(chatKey, -CHAT_HISTORY_LIMIT, -1);
-    }
+      const username = socket.data.username;
 
-    if (CHAT_TTL_SEC > 0) {
-      chatPipe.expire(chatKey, CHAT_TTL_SEC);
-    }
+      // ==========================================
+      // VALIDATE ROOM MEMBERSHIP
+      // ==========================================
 
-    await chatPipe.exec();
-
-    const unreadPairs = await redis.incrUnread(
-      `room:${roomCode}:chat:users`,
-      chatMessage.senderId,
-      `room:${roomCode}:chat:unread:`,
-      UNREAD_TTL_SEC
-    );
-
-    for (let i = 0; i < unreadPairs.length; i += 2) {
-      const uid = unreadPairs[i];
-      const newCount = Number(unreadPairs[i + 1]);
-      const targetSocket = userSocketMap.get(uid);
-
-      if (targetSocket) {
-        io.to(targetSocket).emit("unread-count", newCount);
+      if (
+        !userId ||
+        !username ||
+        !roomCode ||
+        socket.data.roomCode !== roomCode ||
+        !socket.rooms.has(roomCode) ||
+        userSocketMap.get(userId) !== socket.id
+      ) {
+        return reply({
+          ok: false,
+          error: "Invalid room session",
+          retryable: false,
+        });
       }
+
+      // ==========================================
+      // VALIDATE MESSAGE
+      // ==========================================
+
+      const content =
+        typeof message?.content === "string"
+          ? message.content.trim()
+          : "";
+
+      if (!content || content.length > 150) {
+        return reply({
+          ok: false,
+          error: "Invalid message",
+          retryable: false,
+        });
+      }
+
+      if (
+        clientMessageId !== undefined &&
+        !validMessageId(clientMessageId)
+      ) {
+        return reply({
+          ok: false,
+          error: "Invalid message ID",
+          retryable: false,
+        });
+      }
+
+      // Support existing frontend until Phase 4C
+
+      const requestId =
+        clientMessageId ?? randomUUID();
+
+      // ==========================================
+      // CREATE CHAT MESSAGE
+      // ==========================================
+
+      const chatMessage = {
+        id: randomUUID(),
+
+        clientMessageId: requestId,
+
+        roomCode,
+
+        sender: username,
+
+        senderId: userId,
+
+        content,
+
+        type: "text",
+
+        timestamp: Date.now(),
+      };
+
+      // ==========================================
+      // SAVE ONLY ONCE
+      // ==========================================
+
+      const result = await saveMessageOnce(
+        redis,
+        {
+          roomCode,
+
+          userId,
+
+          clientMessageId: requestId,
+
+          message: chatMessage,
+
+          historyLimit: CHAT_HISTORY_LIMIT,
+
+          chatTTL: CHAT_TTL_SEC,
+        }
+      );
+
+      // ==========================================
+      // DUPLICATE MESSAGE
+      // ==========================================
+
+      if (!result.created) {
+        console.log(
+          "♻️ Duplicate message prevented:",
+          requestId
+        );
+
+        return reply({
+          ok: true,
+
+          duplicate: true,
+
+          messageId: result.message.id,
+
+          clientMessageId: requestId,
+
+          timestamp: result.message.timestamp,
+        });
+      }
+
+      // ==========================================
+      // BROADCAST MESSAGE
+      // ==========================================
+
+      io.to(roomCode).emit(
+        "chat-message",
+        result.message
+      );
+
+      // ==========================================
+      // ACKNOWLEDGE SENDER
+      // ==========================================
+
+      reply({
+        ok: true,
+
+        duplicate: false,
+
+        messageId: result.message.id,
+
+        clientMessageId: requestId,
+
+        timestamp: result.message.timestamp,
+      });
+
+      console.log(
+        "💬 Message accepted:",
+        requestId
+      );
+
+      // ==========================================
+      // UPDATE EXISTING UNREAD COUNTERS
+      // ==========================================
+
+      try {
+        const unreadPairs =
+          await redis.incrUnread(
+            `room:${roomCode}:chat:users`,
+
+            userId,
+
+            `room:${roomCode}:chat:unread:`,
+
+            UNREAD_TTL_SEC
+          );
+
+        for (
+          let i = 0;
+          i < unreadPairs.length;
+          i += 2
+        ) {
+          const uid = unreadPairs[i];
+
+          const newCount =
+            unreadPairs[i + 1];
+
+          const targetSocket =
+            userSocketMap.get(uid);
+
+          if (targetSocket) {
+            io.to(targetSocket).emit(
+              "unread-count",
+              newCount
+            );
+          }
+        }
+      } catch (error) {
+        console.error(
+          "Unread counter update failed:",
+          error
+        );
+      }
+    } catch (error) {
+      console.error(
+        "Chat message failed:",
+        error
+      );
+
+      reply({
+        ok: false,
+
+        error: "Message processing failed",
+
+        retryable: true,
+      });
     }
-
-    io.to(roomCode).emit("chat-message", chatMessage);
-  });
-
+  }
+);
   // ==========================================
 // CLEAR ACTIVE SOS
 // ==========================================
@@ -1968,43 +2180,71 @@ socket.on("clear-sos", async () => {
 
   const HAZARD_TTL = 5 * 60 * 1000;
 
-  socket.on("add-hazard", (data) => {
-    console.log("[Server] Received hazard:", data);
+// ==========================================
+// ROAD HAZARD REPORTING
+// ==========================================
 
-    const roomId = data.roomId;
+installHazards(
+  io,
+  socket,
+  lastLocationUpdate,
+  userSocketMap
+);
 
-    socket.to(roomId).emit("hazard-added", data);
+// ==========================================
+// LOW BATTERY STATUS
+// ==========================================
 
-    console.log(`[Server] Broadcasted hazard to room ${roomId}`);
+socket.on("battery-status", (data) => {
+  const { roomCode, low } = data ?? {};
 
-    io.in(roomId).emit("room-message", {
-      from: socket.id,
-      message: {
-        type: "hazard",
-        content: `🚨 ${data.userName} reported ${data.type}`,
-        sender: data.userName,
-        lat: data.lat,
-        lon: data.lon,
-        timestamp: Date.now(),
-      },
-    });
+  if (
+    !roomCode ||
+    typeof low !== "boolean" ||
+    socket.data.roomCode !== roomCode ||
+    !socket.rooms.has(roomCode) ||
+    !socket.data.userId
+  ) {
+    return;
+  }
 
-    console.log("[Server] Sent hazard room-message");
+  socket.data.lowBattery = low;
 
-    setTimeout(() => {
-      io.in(roomId).emit("hazard-cleared", {
-        hazardId: data.id,
-        userName: data.userName,
-      });
-
-      io.in(roomId).emit("room-message", {
-        from: "System",
-        type: "info",
-        content: `✅ Hazard reported by ${data.userName} is now cleared.`,
-        timestamp: Date.now(),
-      });
-    }, HAZARD_TTL);
+  io.to(roomCode).emit("battery-update", {
+    roomCode,
+    socketId: socket.id,
+    low,
   });
+});
+
+// Restore battery status for new members
+
+socket.on("get-batteries", ({ roomCode } = {}) => {
+  if (
+    !roomCode ||
+    socket.data.roomCode !== roomCode ||
+    !socket.rooms.has(roomCode)
+  ) {
+    return;
+  }
+
+  const members =
+    io.sockets.adapter.rooms.get(roomCode);
+
+  if (!members) return;
+
+  for (const id of members) {
+    const member = io.sockets.sockets.get(id);
+
+    if (member?.data.lowBattery === true) {
+      socket.emit("battery-update", {
+        roomCode,
+        socketId: id,
+        low: true,
+      });
+    }
+  }
+});
 
  socket.on("disconnect", async () => {
   const {

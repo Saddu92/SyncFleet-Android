@@ -11,7 +11,7 @@ export type GPSLocation = {
 };
 
 // Convert Expo location data into our GPSLocation format
-function formatLocation(
+export function formatLocation(
   position: Location.LocationObject
 ): GPSLocation {
   const { coords, timestamp } = position;

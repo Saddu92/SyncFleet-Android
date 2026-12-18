@@ -12,6 +12,8 @@ import {
 import { Stack, router } from "expo-router";
 import axios from "axios";
 import { createRoom } from "../services/room";
+import LocationActions from
+  "../components/LocationActions";
 
 type Place = { lat: number; lon: number; displayName: string };
 type Feature = {
@@ -104,6 +106,20 @@ function Field({
           info("");
         }}
       />
+      <LocationActions
+  label={label}
+  value={value}
+  disabled={disabled}
+  onPick={(place) => {
+    edit(place.displayName);
+
+    pick(place);
+
+    show([]);
+
+    info("");
+  }}
+/>
       {value ? <Text style={s.label}>✓ {value.displayName}</Text> : null}
       {!!feedback && (
         <Pressable onPress={() => again((n) => n + 1)}>

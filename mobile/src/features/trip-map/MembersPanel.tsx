@@ -4,6 +4,7 @@ import {
   Text,
   ActivityIndicator,
   ScrollView,
+    Switch,
 } from "react-native";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +34,13 @@ type Props = {
   fix: GPSLocation | null;
   memberStyle: (member: MemberLocation) => Badge;
   focusMemberOnMap: (member: RoomMember) => void;
+  backgroundEnabled: boolean;
+
+onToggleBackground: (
+  enabled: boolean
+) => Promise<void>;
+
+trackingBusy: boolean;
 };
 
 export function MembersPanel({
@@ -40,6 +48,10 @@ export function MembersPanel({
   fix,
   memberStyle,
   focusMemberOnMap,
+
+  backgroundEnabled,
+  onToggleBackground,
+  trackingBusy,
 }: Props) {
   const insets = useSafeAreaInsets();
 
@@ -73,6 +85,87 @@ export function MembersPanel({
         <Text style={styles.membersTitle}>
           Trip Members ({onlineCount})
         </Text>
+
+        {/* BACKGROUND LOCATION TRACKING */}
+
+<View
+  style={{
+    flexDirection: "row",
+    alignItems: "center",
+
+    backgroundColor: backgroundEnabled
+      ? "#ECFDF5"
+      : "#F1F5F9",
+
+    padding: 12,
+
+    borderRadius: 14,
+
+    marginTop: 12,
+    marginBottom: 14,
+
+    borderWidth: 1,
+
+    borderColor: backgroundEnabled
+      ? "#A7F3D0"
+      : "#E2E8F0",
+  }}
+>
+  <View style={{ flex: 1 }}>
+    <Text
+      style={{
+        fontSize: 14,
+        fontWeight: "800",
+        color: "#0F172A",
+      }}
+    >
+      Background Tracking
+    </Text>
+
+    <Text
+      style={{
+        marginTop: 4,
+        fontSize: 11,
+        lineHeight: 16,
+
+        color: backgroundEnabled
+          ? "#047857"
+          : "#64748B",
+      }}
+    >
+      {trackingBusy
+        ? "Updating GPS service..."
+        : backgroundEnabled
+          ? "Tracking enabled while screen is locked"
+          : "Enable tracking when minimized"}
+    </Text>
+  </View>
+
+  <Switch
+    value={backgroundEnabled}
+
+    disabled={
+      trackingBusy ||
+      (!backgroundEnabled &&
+        !session.roomJoined)
+    }
+
+    onValueChange={(value) => {
+      void onToggleBackground(value);
+    }}
+
+    trackColor={{
+      false: "#CBD5E1",
+      true: "#86EFAC",
+    }}
+
+    thumbColor={
+      backgroundEnabled
+        ? "#047857"
+        : "#FFFFFF"
+    }
+  />
+</View>
 
         {/* Leadership status */}
 

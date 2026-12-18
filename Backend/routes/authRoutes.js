@@ -1,9 +1,34 @@
-import {Router} from  "express";
-import { loginUser, registrerUser } from "../controllers/authController.js";
+import { Router } from "express";
 
-const authRoutes=Router();
+import {
+  clerkMiddleware,
+} from "@clerk/express";
 
-authRoutes.post("/register", registrerUser);
-authRoutes.post("/login",loginUser);
+import {
+  getProfile,
+  syncClerkUser,
+} from "../controllers/authController.js";
+
+import {
+  protect,
+} from "../middlewares/authMiddelware.js";
+
+const authRoutes = Router();
+
+// Clerk authentication
+
+authRoutes.post(
+  "/clerk-sync",
+  clerkMiddleware(),
+  syncClerkUser
+);
+
+// Existing SyncFleet authentication
+
+authRoutes.get(
+  "/me",
+  protect,
+  getProfile
+);
 
 export default authRoutes;

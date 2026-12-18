@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -116,7 +117,13 @@ function MemberMarker({
   title: string;
   onClick?: () => void;
 }) {
-  const isSOS = icon.symbol === "SOS";
+  const sos = icon.symbol === "SOS";
+  const [flash, setFlash] = useState(false);
+  useEffect(() => {
+    if (!sos) return;
+    const timer = setInterval(() => setFlash(value => !value), 550);
+    return () => clearInterval(timer);
+  }, [sos]);
 
   return (
     <AdvancedMarker
@@ -126,8 +133,8 @@ function MemberMarker({
       anchorTop="-50%"
       onClick={onClick}
       zIndex={
-        isSOS
-          ? 500
+        icon.symbol === "SOS"
+          ? 100
           : icon.symbol === "!"
             ? 90
             : 50
@@ -135,66 +142,29 @@ function MemberMarker({
     >
       <div
         style={{
-          width: isSOS ? 48 : 42,
-          height: isSOS ? 48 : 42,
-
-          background: isSOS
-            ? "#DC2626"
-            : icon.color,
-
+          width: 42,
+          height: 42,
+          background: sos && flash ? "#FFFFFF" : icon.color,
+          outline: sos ? "3px solid #DC2626" : undefined,
           borderRadius: "50%",
           border: "3px solid white",
-
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-
-          boxShadow: "0px 3px 12px #0005",
-
+          boxShadow: sos && flash
+            ? "0 0 0 10px #ef444466, 0 0 24px #dc2626"
+            : "0px 3px 12px #0005",
           fontWeight: 900,
-          fontSize: isSOS ? 13 : 21,
-
-          color:
+          fontSize:
+            icon.symbol === "SOS" ? 12 : 21,
+          color: sos && flash ? "#B91C1C" :
             icon.symbol === "!"
               ? "#422006"
               : "#FFFFFF",
-
           cursor: "pointer",
           boxSizing: "border-box",
-
-          animation: isSOS
-            ? "sosBlink 1s infinite"
-            : "none",
         }}
       >
-        {isSOS && (
-          <style>
-            {`
-              @keyframes sosBlink {
-
-                0%, 100% {
-                  opacity: 1;
-                  transform: scale(1);
-
-                  box-shadow:
-                    0 0 0 0 rgba(220,38,38,0.8),
-                    0 0 15px rgba(220,38,38,0.9);
-                }
-
-                50% {
-                  opacity: 0.35;
-                  transform: scale(1.15);
-
-                  box-shadow:
-                    0 0 0 14px rgba(220,38,38,0),
-                    0 0 30px rgba(220,38,38,0.8);
-                }
-
-              }
-            `}
-          </style>
-        )}
-
         {icon.symbol}
       </div>
     </AdvancedMarker>
@@ -388,6 +358,48 @@ export default function TripGoogleMap({
 // MAIN DASHBOARD
 // ==========================================
 
+const hazardIcons = { Pothole: "🕳️", Accident: "🚧", Roadblock: "⛔", Traffic: "🚦" };
+type ReportKind = keyof typeof hazardIcons;
+type RoadReport = { id: string; type: ReportKind; sender: string; lat: number; lng: number; expiresAt: number };
+
+function useRoadReports(code: string, joined: boolean, now: number) {
+  const [reports, setReports] = useState<RoadReport[]>([]);
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current++;
+    setReports([]);
+    setFeedback("");
+    setBusy(false);
+    if (!joined) return;
+    function receive(data: { roomCode: string; items: RoadReport[]; now: number }) {
+      if (data?.roomCode !== code || !Array.isArray(data.items) || !Number.isFinite(data.now)) return;
+      const offset = Date.now() - data.now;
+      setReports(data.items.filter(h => h && Object.prototype.hasOwnProperty.call(hazardIcons, h.type) &&
+        Number.isFinite(h.lat) && Number.isFinite(h.lng) && Number.isFinite(h.expiresAt)
+      ).map(h => ({ ...h, expiresAt: h.expiresAt + offset })));
+    }
+    socket.on("hazards", receive);
+    socket.emit("get-hazards", { roomCode: code });
+    return () => { generation.current++; socket.off("hazards", receive); };
+  }, [code, joined]);
+
+  function report(type: ReportKind) {
+    if (!joined || !socket.connected || busy) return;
+    const session = generation.current;
+    setBusy(true);
+    setFeedback("Sending…");
+    socket.volatile.timeout(6000).emit("add-hazard", { roomCode: code, type },
+      (err: unknown, ack?: {ok: boolean; error?: string}) => {
+        if (session !== generation.current) return;
+        setBusy(false);
+        setFeedback(!err && ack?.ok ? type + " reported" : ack?.error || "Report unconfirmed. Check your connection.");
+      });
+  }
+  return { reports: reports.filter(h => h.expiresAt > now), report, feedback, busy };
+}
+
 function Dashboard({
   code,
 }: {
@@ -476,6 +488,8 @@ function Dashboard({
 
   const joined =
     socketConnected && roomJoined;
+
+  const { reports, report, feedback, busy } = useRoadReports(code, joined, now);
 
   const mySOS =
     sosUsers[currentUserId ?? ""] === true;
@@ -1259,6 +1273,27 @@ if (member.isDisconnected) {
             />
           </div>
 
+          <section style={{margin: "12px 0", padding: 12, background: "#fffbeb", color: "#78350f", borderRadius: 14, border: "1px solid #fde68a"}}>
+            <strong>Road hazards · {reports.length} active</strong>
+            <div style={{fontSize:12, margin: "6px 0 10px"}}>
+              {!joined ? "Join the trip to report." : !fix ? "Waiting for GPS…" : "Report at the last GPS position received by the server."}
+            </div>
+            <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>
+              {(Object.keys(hazardIcons) as ReportKind[]).map(type => (
+                <ActionButton key={type} title={hazardIcons[type] + " " + type} color="#92400e"
+                  disabled={!joined || !fix || busy} onClick={() => report(type)} />
+              ))}
+            </div>
+            <div role="status" style={{fontSize:13, marginTop:6}}>{feedback}</div>
+            {reports.length > 0 && <div style={{maxHeight:112, overflowY:"auto"}}>
+              {reports.map(h => (
+                <div key={h.id} style={{fontSize:13, padding:"6px 0"}}>
+                  {hazardIcons[h.type]} {h.type} · {h.sender} · {Math.ceil((h.expiresAt-now)/1000)}s
+                </div>
+              ))}
+            </div>}
+          </section>
+
           {simulationEnabled && (
             <>
               <div
@@ -1413,6 +1448,18 @@ if (member.isDisconnected) {
               minHeight: 550,
             }}
           >
+            {reports.map(h => (
+              <AdvancedMarker key={h.id} position={{lat:h.lat, lng:h.lng}}
+                title={h.type + " · " + h.sender} zIndex={85}
+                anchorLeft="-50%" anchorTop="-100%"
+                onClick={() => window.alert(h.type + " reported by " + h.sender)}>
+                <div style={{background:"#fef3c7",border:"2px solid #d97706",borderRadius:12,
+                  boxShadow:"0 3px 9px #0003",padding:"5px 8px",fontSize:19,marginBottom:24}}>
+                  {hazardIcons[h.type]}
+                </div>
+              </AdvancedMarker>
+            ))}
+
             {/* CAMERA */}
 
             <MapCamera
