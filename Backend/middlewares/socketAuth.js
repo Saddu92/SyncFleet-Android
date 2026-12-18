@@ -168,6 +168,18 @@ export function installSocketAuth(socket) {
       return;
     }
 
+    // Allow verified events without payload
+
+if (
+  data == null &&
+  [
+    "manual-sos",
+    "clear-sos",
+    "get-geofence-state",
+  ].includes(event)
+) {
+  return next();
+}
     // Validate event payload
     if (
       !data ||

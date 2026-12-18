@@ -9,6 +9,8 @@ import type {
   LeadershipState,
 } from "./map.types";
 import { formatLastSeen } from "./lastSeen";
+
+import { memo } from "react";
 // ==========================================
 // DETERMINE MEMBER MARKER APPEARANCE
 // ==========================================
@@ -129,7 +131,7 @@ type Props = {
   badge: Badge;
 };
 
-export function MemberMarker({
+function MemberMarkerComponent({
   member,
   badge,
 }: Props) {
@@ -171,3 +173,60 @@ export function MemberMarker({
     </Marker>
   );
 }
+
+// ==========================================
+// SHALLOW OBJECT COMPARISON
+// ==========================================
+
+function sameFields<T extends object>(
+  previous: T,
+  next: T
+): boolean {
+  if (previous === next) {
+    return true;
+  }
+
+  const keys = Object.keys(
+    previous
+  ) as Array<keyof T>;
+
+  if (
+    keys.length !== Object.keys(next).length
+  ) {
+    return false;
+  }
+
+  return keys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(
+        next,
+        key
+      ) &&
+      Object.is(
+        previous[key],
+        next[key]
+      )
+  );
+}
+
+// ==========================================
+// OPTIMIZED MEMBER MARKER
+// ==========================================
+
+export const MemberMarker = memo(
+  MemberMarkerComponent,
+
+  (previous, next) => {
+    return (
+      sameFields(
+        previous.member,
+        next.member
+      ) &&
+
+      sameFields(
+        previous.badge,
+        next.badge
+      )
+    );
+  }
+);

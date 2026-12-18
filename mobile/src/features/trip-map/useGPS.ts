@@ -26,6 +26,7 @@ import {
 } from "./map.config";
 import type {
   GPSReceiver,
+  TrackingMode,
 } from "../../services/locationSender";
 
 // ==========================================
@@ -35,6 +36,14 @@ import type {
 export function useGPS() {
   const gpsSenderRef =
     useRef<GPSReceiver | null>(null);
+    // ==========================================
+// GPS OPTIMIZATION MODE
+// ==========================================
+
+const trackingModeRef = useRef<TrackingMode>({
+  low: false,
+  urgent: false,
+});
 
   
   const [gpsError, setGpsError] =
@@ -347,9 +356,30 @@ export function useGPS() {
 
     // Direct transmission to backend
 
-    gpsSenderRef.current?.(location);
+   // Process GPS and transmit if required
 
-    received = true;
+const shouldUpdateUI =
+  gpsSenderRef.current?.(
+    location,
+
+    trackingModeRef.current,
+
+    (interval) => {
+      subscription?.setIntervalMs(
+        interval
+      );
+    }
+  ) ?? true;
+
+const firstReading = !received;
+
+received = true;
+
+// Skip unnecessary React state updates
+
+if (!shouldUpdateUI && !firstReading) {
+  return;
+}
 
             setPreview(null);
 
@@ -446,5 +476,6 @@ return {
   trackingBusy,
 
   gpsSenderRef,
+  trackingModeRef,
 };
 }

@@ -2,6 +2,7 @@ import {
   useState,
   useEffect,
   useRef,
+  useMemo,
 } from "react";
 
 import {
@@ -780,11 +781,14 @@ useEffect(() => {
   gpsSenderRef,
 ]);
 
-  // ========================================
-  // MERGE LOCATIONS AND GEOFENCE STATUS
-  // ========================================
+ // ==========================================
+// OPTIMIZED MEMBER LOCATIONS
+// ==========================================
 
-  const memberLocations: Record<
+const outside = fence.outside;
+
+const memberLocations = useMemo(() => {
+  const result: Record<
     string,
     MemberLocation
   > = {};
@@ -792,53 +796,85 @@ useEffect(() => {
   for (const [id, member] of Object.entries(
     positions
   )) {
-    memberLocations[id] = {
+    result[id] = {
       ...member,
 
       isOutside:
-        fence.outside[member.userId ?? ""] === true,
+        outside[member.userId ?? ""] === true,
     };
   }
 
-  // Only show online members with locations
+  return result;
+}, [positions, outside]);
+
 // ==========================================
-// ALL VISIBLE MEMBERS
-// Including disconnected members
+// MEMOIZED VISIBLE MEMBERS
 // ==========================================
 
-const others = Object.values(
-  memberLocations
-).filter((member) => {
-  if (member.socketId === socket.id) {
-    return false;
+const currentSocketId = socket.id;
+
+const others = useMemo(() => {
+  return Object.values(
+    memberLocations
+  ).filter((member) => {
+    // Exclude current socket
+
+    if (
+      member.socketId === currentSocketId
+    ) {
+      return false;
+    }
+
+    // Exclude current user
+
+    if (
+      member.userId &&
+      member.userId === currentUserId
+    ) {
+      return false;
+    }
+
+    // Preserve disconnected member markers
+
+    return (
+      roomMembers[member.socketId]?.online ||
+      member.isDisconnected === true
+    );
+  });
+}, [
+  memberLocations,
+  roomMembers,
+  currentUserId,
+  currentSocketId,
+]);
+
+// ==========================================
+// MEMOIZED MEMBER STATISTICS
+// ==========================================
+
+const {
+  onlineCount,
+  offlineCount,
+} = useMemo(() => {
+  let online = 0;
+
+  let offline = 0;
+
+  for (const member of Object.values(
+    roomMembers
+  )) {
+    if (member.online) {
+      online++;
+    } else {
+      offline++;
+    }
   }
 
-  if (
-    member.userId &&
-    member.userId === currentUserId
-  ) {
-    return false;
-  }
-
-  return (
-    roomMembers[member.socketId]?.online ||
-    member.isDisconnected === true
-  );
-});
-
-// ==========================================
-// CONNECTED MEMBERS ONLY
-// ==========================================
-
-const onlineCount = Object.values(
-  roomMembers
-).filter((member) => member.online).length;
-
-const offlineCount = Object.values(
-  roomMembers
-).filter((member) => !member.online).length;
-
- 
+  return {
+    onlineCount: online,
+    offlineCount: offline,
+  };
+}, [roomMembers]);
 
   // ========================================
   // EXPOSE SOCKET AND GEOFENCE STATE

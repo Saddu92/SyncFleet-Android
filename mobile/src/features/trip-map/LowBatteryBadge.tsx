@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useState,
+} from "react";
 import { View, StyleSheet } from "react-native";
 import { Marker } from "react-native-maps";
 
@@ -7,7 +11,7 @@ type Props = {
   longitude: number;
 };
 
-export function LowBatteryBadge({
+function LowBatteryBadgeComponent({
   latitude,
   longitude,
 }: Props) {
@@ -86,3 +90,7 @@ const styles = StyleSheet.create({
     marginLeft: 0.5,
   },
 });
+
+export const LowBatteryBadge = memo(
+  LowBatteryBadgeComponent
+);

@@ -12,6 +12,10 @@ import {
   watchCurrentLocation,
   type GPSLocation,
 } from "./location";
+import {
+  adaptiveWatch,
+  type GPSInterval,
+} from "./adaptiveWatch";
 
 // ==========================================
 // BACKGROUND GPS CONFIGURATION
@@ -194,9 +198,9 @@ export function watchTripGPS(
 ) {
   let cancelled = false;
 
-  let watcher:
-    | Location.LocationSubscription
-    | undefined;
+let watcher:
+  | ReturnType<typeof adaptiveWatch>
+  | undefined;
 
   const owner: LocationListener = {
     fix,
@@ -222,18 +226,30 @@ export function watchTripGPS(
     // NORMAL FOREGROUND GPS
     // ==========================================
 
-    if (!backgroundEnabled) {
-      console.log(
-        "📍 Normal GPS tracking started"
-      );
+    // ==========================================
+// ADAPTIVE FOREGROUND TRACKING
+// ==========================================
 
-      watcher = await watchCurrentLocation(
+if (!backgroundEnabled) {
+  if (__DEV__) {
+    console.log(
+      "📍 Adaptive GPS tracking started"
+    );
+  }
+
+  watcher = adaptiveWatch(
+    (interval) =>
+      watchCurrentLocation(
         fix,
-        error
-      );
+        error,
+        interval
+      )
+  );
 
-      return;
-    }
+  await watcher.ready;
+
+  return;
+}
 
     // ==========================================
     // BACKGROUND SERVICE VALIDATION
@@ -354,8 +370,26 @@ console.log(
     });
   }
 
-  return {
-    ready,
-    remove,
-  };
+ // ==========================================
+// UPDATE FOREGROUND GPS INTERVAL
+// ==========================================
+
+function setIntervalMs(
+  interval: GPSInterval
+) {
+  if (
+    cancelled ||
+    backgroundEnabled
+  ) {
+    return;
+  }
+
+  watcher?.setIntervalMs(interval);
+}
+
+return {
+  ready,
+  remove,
+  setIntervalMs,
+};
 }

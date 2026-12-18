@@ -1,21 +1,37 @@
 import { socket } from "./socket";
 
-import type { GPSLocation } from "./location";
+import type {
+  GPSLocation,
+} from "./location";
 
 import {
   LOCATION_EMIT_INTERVAL,
   LOCAL_GPS_STALE_MS,
   validCoordinates,
 } from "../features/trip-map/map.config";
+import type {
+  GPSInterval,
+} from "./adaptiveWatch";
 
 // ==========================================
-// TYPES
+// OPTIMIZATION TYPES
 // ==========================================
+
+export type TrackingMode = {
+  low: boolean;
+
+  urgent: boolean;
+};
 
 export type GPSReceiver = (
-  location: GPSLocation
-) => void;
+  location: GPSLocation,
 
+  mode?: TrackingMode,
+
+  updateSampling?: (
+    interval: GPSInterval
+  ) => void
+) => boolean;
 // ==========================================
 // CREATE LOCATION SENDER
 // ==========================================
@@ -27,22 +43,26 @@ export function createLocationSender(
 
   let joinedSocketId: string | undefined;
 
-  let latest: GPSLocation | null = null;
+  let latest: GPSLocation | undefined;
 
-  let lastSentAt = 0;
+  let anchor: GPSLocation | undefined;
 
   let newestTimestamp = 0;
 
+  let lastSentAt = 0;
+
+  let lastUIUpdate = 0;
+
   // ==========================================
-  // TRANSMIT LATEST GPS READING
+  // TRANSMIT GPS LOCATION
   // ==========================================
 
-  function flush() {
+  function flush(interval: number) {
     if (
       !active ||
       !latest ||
-      !socket.connected ||
       !joinedSocketId ||
+      !socket.connected ||
       socket.id !== joinedSocketId
     ) {
       return;
@@ -50,90 +70,210 @@ export function createLocationSender(
 
     const now = Date.now();
 
-    // Ignore stale locations
+    const age = now - latest.timestamp;
+
+    // Reject stale or future locations
 
     if (
-      now - latest.timestamp >
-      LOCAL_GPS_STALE_MS
+      age < 0 ||
+      age > LOCAL_GPS_STALE_MS
     ) {
-      latest = null;
+      latest = undefined;
 
       return;
     }
 
-    // Maintain existing transmission interval
+    // Adaptive transmission interval
 
     if (
-      now - lastSentAt <
-      LOCATION_EMIT_INTERVAL
+      lastSentAt &&
+      now - lastSentAt < interval
     ) {
       return;
     }
 
-    const location = latest;
+    socket.volatile.emit(
+      "location-update",
+      {
+        roomCode,
 
-    socket.volatile.emit("location-update", {
-      roomCode,
-
-      coords: {
-        lat: location.latitude,
-        lng: location.longitude,
-      },
-    });
+        coords: {
+          lat: latest.latitude,
+          lng: latest.longitude,
+        },
+      }
+    );
 
     lastSentAt = now;
 
-    latest = null;
+    latest = undefined;
   }
 
   // ==========================================
-  // RECEIVE GPS READING
+  // RECEIVE AND PROCESS GPS READING
   // ==========================================
 
-  function push(location: GPSLocation) {
-    if (!active) return;
+function push(
+  location: GPSLocation,
+
+  mode?: TrackingMode,
+
+  updateSampling?: (
+    interval: GPSInterval
+  ) => void
+): boolean {
+    const now = Date.now();
+
+    const age = now - location.timestamp;
+
+    // ==========================================
+    // GPS VALIDATION
+    // ==========================================
 
     if (
+      !active ||
+
       !validCoordinates(
         location.latitude,
         location.longitude
-      )
-    ) {
-      return;
-    }
+      ) ||
 
-    if (
-      location.accuracy === null ||
+      location.accuracy == null ||
+
       !Number.isFinite(location.accuracy) ||
-      location.accuracy > 40
+
+      location.accuracy < 0 ||
+
+      location.accuracy > 40 ||
+
+      !Number.isFinite(age) ||
+
+      age < 0 ||
+
+      age > LOCAL_GPS_STALE_MS ||
+
+      location.timestamp <= newestTimestamp
     ) {
-      return;
+      return false;
     }
 
-    const now = Date.now();
-
-    if (
-      !Number.isFinite(location.timestamp) ||
-      location.timestamp > now ||
-      now - location.timestamp >
-        LOCAL_GPS_STALE_MS
-    ) {
-      return;
-    }
-
-    // Ignore duplicate and outdated readings
-
-    if (location.timestamp <= newestTimestamp) {
-      return;
-    }
+    const gap =
+      location.timestamp - newestTimestamp;
 
     newestTimestamp = location.timestamp;
 
-    // Only retain the most recent location
+    // Keep only the latest valid reading
 
     latest = location;
 
-    flush();
+    const lowBattery = mode?.low === true;
+
+    let stationary = false;
+
+    // ==========================================
+    // MOVEMENT DETECTION
+    // ==========================================
+
+    if (
+      mode?.urgent ||
+
+      location.speed == null ||
+
+      !(
+        location.speed >= 0 &&
+        location.speed < 0.5
+      ) ||
+
+      location.accuracy > 15 ||
+
+      gap > 10000
+    ) {
+      // Moving, SOS or uncertain GPS
+
+      anchor = undefined;
+    } else if (!anchor) {
+      // Start observing stationary behaviour
+
+      anchor = location;
+    } else {
+      // Approximate short-distance calculation
+
+      const longitudeDifference =
+        (location.longitude -
+          anchor.longitude) *
+        Math.cos(
+          (location.latitude * Math.PI) / 180
+        );
+
+      const distance =
+        111320 *
+        Math.hypot(
+          location.latitude -
+            anchor.latitude,
+
+          longitudeDifference
+        );
+
+      // Movement beyond 8 metres
+
+      if (distance >= 8) {
+        anchor = location;
+      } else {
+        // Confirm stationary behaviour
+        // for at least 20 seconds
+
+        stationary =
+          location.timestamp -
+            anchor.timestamp >=
+          20000;
+      }
+    }
+
+    // ==========================================
+// ADAPTIVE GPS SAMPLING
+// ==========================================
+
+const gpsInterval: GPSInterval =
+  stationary
+    ? lowBattery
+      ? 4500
+      : 3000
+    : 1500;
+
+// Request GPS frequency adjustment
+
+updateSampling?.(gpsInterval);
+
+    // ==========================================
+    // ADAPTIVE NETWORK INTERVAL
+    // ==========================================
+
+    const networkInterval = stationary
+      ? lowBattery
+        ? 9000
+        : 6000
+      : LOCATION_EMIT_INTERVAL;
+
+    flush(networkInterval);
+
+    // ==========================================
+    // REDUCE UNNECESSARY MAP STATE UPDATES
+    // ==========================================
+
+    const uiInterval = lowBattery
+      ? 6000
+      : 3000;
+
+    if (
+      stationary &&
+      now - lastUIUpdate < uiInterval
+    ) {
+      return false;
+    }
+
+    lastUIUpdate = now;
+
+    return true;
   }
 
   // ==========================================
@@ -144,12 +284,9 @@ export function createLocationSender(
     if (
       !active ||
       !socket.connected ||
-      !socket.id
+      !socket.id ||
+      joinedSocketId === socket.id
     ) {
-      return;
-    }
-
-    if (joinedSocketId === socket.id) {
       return;
     }
 
@@ -157,11 +294,9 @@ export function createLocationSender(
 
     lastSentAt = 0;
 
-    console.log("🟢 GPS transmission enabled");
+    // Send latest valid location immediately
 
-    // Send recent location after reconnect
-
-    flush();
+    flush(LOCATION_EMIT_INTERVAL);
   }
 
   // ==========================================
@@ -172,8 +307,6 @@ export function createLocationSender(
     joinedSocketId = undefined;
 
     lastSentAt = 0;
-
-    console.log("🟡 GPS transmission paused");
   }
 
   // ==========================================
@@ -183,15 +316,11 @@ export function createLocationSender(
   function stop() {
     active = false;
 
-    latest = null;
+    latest = undefined;
 
-    joinedSocketId = undefined;
+    anchor = undefined;
 
-    newestTimestamp = 0;
-
-    lastSentAt = 0;
-
-    console.log("🔴 GPS transmission stopped");
+    disconnected();
   }
 
   return {

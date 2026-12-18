@@ -1,4 +1,5 @@
-  import { useEffect, useState, useMemo } from "react";
+  import { useEffect, useState,  useMemo,
+  memo, } from "react";
 
   import {
     View,
@@ -137,6 +138,7 @@ const {
   trackingBusy,
 
   gpsSenderRef,
+  trackingModeRef,
 } = useGPS();
     // ==========================================
     // SOCKET AND GEOFENCE SESSION
@@ -213,6 +215,28 @@ const {
   roomCode,
   socketConnected && roomJoined
 );
+// ==========================================
+// ADAPTIVE GPS OPTIMIZATION
+// ==========================================
+
+const myBatteryLow =
+  socketConnected &&
+  roomJoined &&
+  lowBatteryUsers[socket.id ?? ""] === true;
+
+useEffect(() => {
+  trackingModeRef.current = {
+    low: myBatteryLow,
+
+    urgent: sosActive || mineOutside === true,
+  };
+}, [
+  myBatteryLow,
+  sosActive,
+  mineOutside,
+  trackingModeRef,
+]);
+
     // ==========================================
 // CURRENT USER SOS
 // ==========================================
@@ -1093,7 +1117,12 @@ useEffect(() => {
   }
 
 
-  function BlinkingSOS({
+  // ==========================================
+// OPTIMIZED BLINKING SOS MARKER
+// ==========================================
+
+const BlinkingSOS = memo(
+  function BlinkingSOSComponent({
     coordinate,
     title,
     description,
@@ -1102,13 +1131,22 @@ useEffect(() => {
     title: string;
     description: string;
   }) {
-    const [visible, setVisible] = useState(true);
+    const [visible, setVisible] =
+      useState(true);
+
+    // ==========================================
+    // SOS BLINKING ANIMATION
+    // ==========================================
 
     useEffect(() => {
-      console.log("🚨 SOS blinking started");
+      if (__DEV__) {
+        console.log("🚨 SOS blinking started");
+      }
 
       const timer = setInterval(() => {
-        setVisible((previous) => !previous);
+        setVisible(
+          (previous) => !previous
+        );
       }, 500);
 
       return () => clearInterval(timer);
@@ -1149,4 +1187,23 @@ useEffect(() => {
         </View>
       </Marker>
     );
+  },
+
+  // ==========================================
+  // PREVENT UNNECESSARY PARENT RENDERS
+  // ==========================================
+
+  (previous, next) => {
+    return (
+      previous.coordinate.latitude ===
+        next.coordinate.latitude &&
+
+      previous.coordinate.longitude ===
+        next.coordinate.longitude &&
+
+      previous.title === next.title &&
+
+      previous.description === next.description
+    );
   }
+);

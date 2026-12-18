@@ -60,56 +60,77 @@ export async function getCurrentLocation(): Promise<GPSLocation> {
   return formatLocation(position);
 }
 
-// Continuously track live GPS location
+// ==========================================
+// ADAPTIVE FOREGROUND GPS
+// ==========================================
+
 export async function watchCurrentLocation(
   onLocation: (location: GPSLocation) => void,
-  onError?: (error: Error) => void
+
+  onError?: (error: Error) => void,
+
+  interval: number = 1500
 ): Promise<Location.LocationSubscription> {
   try {
     await requestLocationPermission();
 
-    const subscription = await Location.watchPositionAsync(
-      {
-        accuracy: Location.Accuracy.BestForNavigation,
+    const subscription =
+      await Location.watchPositionAsync(
+        {
+          accuracy:
+            Location.Accuracy.BestForNavigation,
 
-        // Minimum time between updates in Android
-        timeInterval: 1500,
+          timeInterval: interval,
 
-        // Allow updates even when stationary
-        distanceInterval: 0,
-      },
+          distanceInterval: 0,
+        },
 
-      (position) => {
-        const location = formatLocation(position);
+        (position) => {
+          const location =
+            formatLocation(position);
 
-        // Ignore GPS readings older than 15 seconds
-        if (Date.now() - location.timestamp > 15000) {
-          return;
+          const age =
+            Date.now() - location.timestamp;
+
+          // Reject invalid or stale readings
+
+          if (
+            !Number.isFinite(age) ||
+            age < 0 ||
+            age > 15000
+          ) {
+            return;
+          }
+
+          // Reject inaccurate readings
+
+          if (
+            location.accuracy === null ||
+            !Number.isFinite(location.accuracy) ||
+            location.accuracy < 0 ||
+            location.accuracy > 40
+          ) {
+            return;
+          }
+
+          onLocation(location);
+        },
+
+        (reason) => {
+          onError?.(
+            new Error(reason)
+          );
         }
-
-        // Ignore unreliable GPS readings
-        if (
-          location.accuracy === null ||
-          location.accuracy > 40
-        ) {
-          return;
-        }
-
-        // Send valid location to the map screen
-        onLocation(location);
-      },
-
-      (reason) => {
-        onError?.(new Error(reason));
-      }
-    );
+      );
 
     return subscription;
   } catch (error: unknown) {
     const locationError =
       error instanceof Error
         ? error
-        : new Error("Unable to track your location.");
+        : new Error(
+            "Unable to track your location."
+          );
 
     onError?.(locationError);
 
