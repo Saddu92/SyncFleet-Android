@@ -1,3 +1,5 @@
+require("dotenv/config");
+
 module.exports = ({ config }) => {
   const mapsApiKey =
     process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
@@ -28,10 +30,26 @@ module.exports = ({ config }) => {
     plugins: [
       ...(config.plugins ?? []),
 
+      // Google Maps
+
       [
         "react-native-maps",
         {
           androidGoogleMapsApiKey: mapsApiKey,
+        },
+      ],
+
+      // Android WorkManager crash fix
+
+      [
+        "expo-build-properties",
+        {
+          android: {
+            extraProguardRules: `
+              -keep class androidx.work.impl.WorkDatabase { *; }
+              -keep class androidx.work.impl.WorkDatabase_Impl { *; }
+            `,
+          },
         },
       ],
     ],
