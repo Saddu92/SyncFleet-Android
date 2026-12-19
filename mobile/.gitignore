@@ -41,3 +41,19 @@ example
 # generated native folders
 /ios
 /android
+# Firebase configuration
+google-services.json
+GoogleService-Info.plist
+
+# Firebase Admin credentials
+*firebase-adminsdk*.json
+serviceAccountKey.json
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Android credentials
+*.jks
+*.keystore
