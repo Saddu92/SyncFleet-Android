@@ -30,7 +30,7 @@ import {
   onAuthStateChanged,
   reload,
   getIdToken,
-  type User,
+type FirebaseAuthTypes,
 } from "@react-native-firebase/auth";
 
 import {
@@ -57,6 +57,7 @@ import {
 } from "../services/toast";
 
 import GlobalLoader from "../components/GlobalLoader";
+type User = FirebaseAuthTypes.User;
 
 type Mode = "login" | "signup" | "reset";
 
