@@ -17,7 +17,7 @@ import {
 
 import {
   router,
-  useFocusEffect,
+  useNavigation,
 } from "expo-router";
 
 import { Ionicons } from "@expo/vector-icons";
@@ -31,7 +31,7 @@ import { getUser } from "../services/storage";
 
 import { colors } from "../components/FormUI";
 
-import { showSuccess } from "../services/toast";
+
 
 import GlobalLoader from "../components/GlobalLoader";
 
@@ -80,90 +80,90 @@ export default function HomeScreen() {
   const [errorMessage, setErrorMessage] =
     useState("");
 
-  const requestRef = useRef(0);
+  const navigation = useNavigation();
+  const pending = useRef<AbortController | null>(null);
+  const loaded = useRef(false);
 
-  // ==========================================
-  // LOAD TRIPS
-  // ==========================================
+  const loadTrips = useCallback(async (isRefresh = false) => {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setLoading(!isRefresh && !loaded.current);
+    setRefreshing(isRefresh || loaded.current);
+    setErrorMessage("");
 
-  const loadTrips = useCallback(
-    async (isRefresh = false) => {
-      const requestId = ++requestRef.current;
+    const started = Date.now();
+    if (__DEV__) console.log("[Trips] start", isRefresh ? "manual" : "auto");
+    // Also bound time spent waiting for the async token interceptor.
+    const timer = setTimeout(() => {
+      if (pending.current !== request) return;
+      pending.current = null;
+      request.abort();
+      setLoading(false);
+      setRefreshing(false);
+      setErrorMessage("Loading took too long. Please try again.");
+      if (__DEV__) console.warn("[Trips] request timed out");
+    }, 18000);
 
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
+    try {
+      const data = await getMyRooms(request.signal);
+      if (pending.current !== request) return;
+      const rooms = Array.isArray(data) ? data : data?.rooms;
+      if (!Array.isArray(rooms)) throw new Error("Unexpected trips response");
+      loaded.current = true;
+      setTrips(rooms);
+      if (__DEV__) console.log("[Trips] loaded", rooms.length, Date.now() - started, "ms");
+    } catch (error: unknown) {
+      if (pending.current !== request) return;
+      const err = error as {code?: string; response?: {status?: number; data?: {message?: string}}};
+      const message = err?.response?.data?.message;
+      if (__DEV__) console.warn("[Trips] failed", err?.response?.status, err?.code);
+      setErrorMessage(
+        typeof message === "string" && message.trim()
+          ? message
+          : "Could not load your trips. Please try again."
+      );
+    } finally {
+      clearTimeout(timer);
+      if (pending.current === request) {
+        pending.current = null;
+        setLoading(false);
+        setRefreshing(false);
       }
+    }
+  }, []);
 
-      setErrorMessage("");
-
-      try {
-        const data = await getMyRooms();
-
-        if (requestId !== requestRef.current) {
-          return;
-        }
-
-        setTrips(
-          Array.isArray(data.rooms)
-            ? data.rooms
-            : []
-        );
-      } catch (error: any) {
-        if (requestId !== requestRef.current) {
-          return;
-        }
-
-        setErrorMessage(
-          error.response?.data?.message ||
-            "Could not load your trips. Please try again."
-        );
-      } finally {
-        if (requestId === requestRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    []
-  );
-
-  // ==========================================
-  // REFRESH WHEN SCREEN OPENS
-  // ==========================================
-
-
-  
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-
-      async function loadUser() {
-        try {
-          const user = await getUser();
-
-          if (active) {
-            setUserName(user?.name?.trim() || "");
-          }
-        } catch {
-          if (active) {
-            setUserName("");
-          }
-        }
-      }
-
-      void loadUser();
+  useEffect(() => {
+    let active = false;
+    let generation = 0;
+    function openHome() {
+      if (active) return;
+      active = true;
+      const current = ++generation;
       void loadTrips();
+      void getUser().then((user) => {
+        if (active && current === generation) setUserName(user?.name?.trim() || "");
+      }).catch(() => {
+        if (active && current === generation) setUserName("");
+      });
+    }
+    function closeHome() {
+      active = false;
+      const request = pending.current;
+      pending.current = null;
+      request?.abort();
+    }
 
-      return () => {
-        active = false;
-        requestRef.current++;
-      };
-    }, [loadTrips])
-  );
+    const focus = navigation.addListener("focus", openHome);
+    const blur = navigation.addListener("blur", closeHome);
+    openHome();
+    return () => {
+      focus();
+      blur();
+      closeHome();
+    };
+  }, [navigation, loadTrips]);
 
-  // ==========================================
   // USER INFORMATION
   // ==========================================
 

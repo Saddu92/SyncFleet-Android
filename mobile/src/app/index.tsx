@@ -12,6 +12,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+   Image,
   ActivityIndicator,
 } from "react-native";
 
@@ -239,15 +240,36 @@ export default function LoginScreen() {
 
       await action();
     } catch (err: unknown) {
-      const code = (
-        err as { code?: string }
-      )?.code;
+      const failure = err as { code?: string | number; message?: string };
+      const code = String(failure?.code ?? "unknown");
+      const google = action === googleLogin;
+      const developerError = google && (
+        code === "10" || code === "DEVELOPER_ERROR" ||
+        /DEVELOPER_ERROR/.test(failure?.message ?? "")
+      );
 
       if (__DEV__) {
-        console.log("Firebase error:", code);
+        console.warn(
+          `[Login] ${google ? "Google" : "Firebase"} (${code}) ${failure?.message ?? ""}`
+        );
+      }
+
+      if (developerError) {
+        setError("Google sign-in configuration error (DEVELOPER_ERROR). Check the Android signing SHA-1 and OAuth client.");
+        return;
       }
 
       switch (code) {
+        case "google/missing-client-id":
+        case "google/missing-id-token":
+          setError("Google sign-in configuration is incomplete.");
+          break;
+        case "auth/operation-not-allowed":
+          setError("This sign-in method is disabled in Firebase.");
+          break;
+        case "auth/user-disabled":
+          setError("This account has been disabled.");
+          break;
         case "auth/invalid-email":
           setError("Enter a valid email address.");
           break;
@@ -265,7 +287,7 @@ export default function LoginScreen() {
         case "auth/invalid-credential":
         case "auth/wrong-password":
         case "auth/user-not-found":
-          setError("Invalid email or password.");
+          setError(google ? "Firebase rejected the Google credential." : "Invalid email or password.");
           break;
 
         case "auth/network-request-failed":
@@ -280,7 +302,7 @@ export default function LoginScreen() {
 
         default:
           setError(
-            "Unable to complete this action. Try again."
+            `Unable to complete this action. Try again. (${code})`
           );
       }
     } finally {
@@ -706,11 +728,14 @@ export default function LoginScreen() {
                     void run(googleLogin)
                   }
                 >
-                  <Ionicons
-                    name="logo-google"
-                    size={22}
-                    color="#334155"
-                  />
+                 <Image
+  source={require("../../assets/images/google-logo.png")}
+  style={{
+    width: 22,
+    height: 22,
+  }}
+  resizeMode="contain"
+/>
 
                   <Text style={styles.googleText}>
                     Continue with Google

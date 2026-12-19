@@ -26,29 +26,37 @@ export const SessionReady =
   createContext<() => void>(() => {});
 
 // ==========================================
+// GOOGLE CONFIGURATION
+// ==========================================
+
+const webClientId =
+  process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim();
+
+if (webClientId) {
+  GoogleSignin.configure({
+    webClientId,
+  });
+}
+
+// ==========================================
 // GOOGLE SIGN IN
 // ==========================================
 
 export async function googleLogin() {
-  const webClientId =
-    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
-
   if (!webClientId) {
-    throw new Error(
-      "Google Web Client ID missing."
+    throw Object.assign(
+      new Error("Google Web Client ID missing."),
+      {
+        code: "google/missing-client-id",
+      }
     );
   }
-
-  GoogleSignin.configure({
-    webClientId,
-  });
 
   await GoogleSignin.hasPlayServices({
     showPlayServicesUpdateDialog: true,
   });
 
-  const result =
-    await GoogleSignin.signIn();
+  const result = await GoogleSignin.signIn();
 
   if (!isSuccessResponse(result)) {
     return;
@@ -57,8 +65,11 @@ export async function googleLogin() {
   const idToken = result.data.idToken;
 
   if (!idToken) {
-    throw new Error(
-      "Google ID token unavailable."
+    throw Object.assign(
+      new Error("Google ID token unavailable."),
+      {
+        code: "google/missing-id-token",
+      }
     );
   }
 
@@ -78,12 +89,9 @@ export async function googleLogin() {
 export async function endFirebaseSession() {
   await signOut(auth);
 
-  try {
-    GoogleSignin.configure({
-      webClientId:
-        process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-    });
+  if (!webClientId) return;
 
+  try {
     await GoogleSignin.signOut();
   } catch (error) {
     if (__DEV__) {
