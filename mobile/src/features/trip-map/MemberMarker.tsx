@@ -137,6 +137,7 @@ function MemberMarkerComponent({
 }: Props) {
   return (
     <Marker
+    identifier={"trip-member:" + member.socketId}
      key={member.socketId + badge.color + badge.glyph}
       coordinate={{
         latitude: member.coords.lat,

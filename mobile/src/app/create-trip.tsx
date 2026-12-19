@@ -12,8 +12,9 @@ import {
 import { Stack, router } from "expo-router";
 import axios from "axios";
 import { createRoom } from "../services/room";
-import LocationActions from
-  "../components/LocationActions";
+import LocationActions from "../components/LocationActions";
+
+import { notify, showError } from "../services/toast";
 
 type Place = { lat: number; lon: number; displayName: string };
 type Feature = {
@@ -107,19 +108,19 @@ function Field({
         }}
       />
       <LocationActions
-  label={label}
-  value={value}
-  disabled={disabled}
-  onPick={(place) => {
-    edit(place.displayName);
+        label={label}
+        value={value}
+        disabled={disabled}
+        onPick={(place) => {
+          edit(place.displayName);
 
-    pick(place);
+          pick(place);
 
-    show([]);
+          show([]);
 
-    info("");
-  }}
-/>
+          info("");
+        }}
+      />
       {value ? <Text style={s.label}>✓ {value.displayName}</Text> : null}
       {!!feedback && (
         <Pressable onPress={() => again((n) => n + 1)}>
@@ -149,19 +150,41 @@ export default function CreateTripScreen() {
     [to, end] = useState<Place | null>(null),
     [busy, setBusy] = useState(false);
   async function submit() {
-    if (!from || !to || busy) return;
-    if (from.lat === to.lat && from.lon === to.lon)
-      return Alert.alert("Choose two different places");
+    if (busy) return;
+
+    if (!from || !to) {
+      notify.missingFields();
+      return;
+    }
+
+    if (from.lat === to.lat && from.lon === to.lon) {
+      notify.sameLocation();
+      return;
+    }
+
     setBusy(true);
+
     try {
       const name =
         from.displayName.split(",")[0] + " to " + to.displayName.split(",")[0];
+
       const data = await createRoom(name, from, to);
-      Alert.alert("Trip created", "Your trip code is " + data.room.code, [
-        { text: "View trips", onPress: () => router.replace("/home") },
-      ]);
-    } catch {
-      Alert.alert("Could not create trip", "Check your connection and login.");
+
+      const code = data?.room?.code;
+
+      if (!code) {
+        throw new Error("Trip code missing.");
+      }
+
+      router.replace("/home");
+
+      notify.tripCreated(code);
+    } catch (error: any) {
+      showError(
+        "Could not create trip",
+        error.response?.data?.message ||
+          "Please check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }

@@ -15,7 +15,7 @@ import {
   Text,
   View,
 } from "react-native";
-
+import GlobalLoader from "../../components/GlobalLoader";
 import {
   router,
   useFocusEffect,
@@ -248,16 +248,11 @@ export default function TripDetailsScreen() {
       {/* LOADING */}
 
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator
-            size="large"
-            color={colors.primary}
-          />
-
-          <Text style={styles.muted}>
-            Loading trip details...
-          </Text>
-        </View>
+          <GlobalLoader
+      fullScreen
+      size={160}
+      message="Loading trip details..."
+    />
       ) : errorMessage || !trip ? (
         /* ERROR SCREEN */
 

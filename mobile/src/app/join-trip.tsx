@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import {
-  Alert,
   Text,
   View,
   StyleSheet,
@@ -22,6 +21,12 @@ import {
   colors,
 } from "../components/FormUI";
 
+import {
+  notify,
+  showError,
+  showWarning,
+} from "../services/toast";
+
 export default function JoinTripScreen() {
   const [roomCode, setRoomCode] =
     useState("");
@@ -40,49 +45,48 @@ export default function JoinTripScreen() {
     }
   }
 
-  async function handleJoinTrip() {
-    if (loading) return;
+ const handleJoinTrip = async () => {
+  if (loading) return;
 
-    const code = roomCode.trim().toUpperCase();
+  const code =
+    roomCode.trim().toUpperCase();
 
-    if (code.length !== 6) {
-      Alert.alert(
-        "Invalid trip code",
-        "Please enter a 6-character trip code."
-      );
+  if (!code) {
+    showWarning(
+      "Trip code required",
+      "Enter the code shared by your organizer."
+    );
 
-      return;
-    }
-
-    try {
-      setLoading(true);
-
-      const data = await joinRoom(code);
-
-      Alert.alert(
-        "Trip joined!",
-        `You successfully joined trip ${
-          data.roomCode || code
-        }.`,
-        [
-          {
-            text: "Continue",
-            onPress: () =>
-              router.replace("/home"),
-          },
-        ]
-      );
-    } catch (error: any) {
-      Alert.alert(
-        "Unable to join trip",
-        error.response?.data?.message ||
-          "Please check your trip code and try again."
-      );
-    } finally {
-      setLoading(false);
-    }
+    return;
   }
 
+  if (!/^[A-Z0-9]{6}$/.test(code)) {
+    notify.invalidCode();
+    return;
+  }
+
+  try {
+    setLoading(true);
+
+    const data = await joinRoom(code);
+
+    router.replace("/home");
+
+    notify.tripJoined(
+      data?.roomCode || code
+    );
+
+  } catch (error: any) {
+    showError(
+      "Unable to join trip",
+      error.response?.data?.message ||
+        "Check your trip code and try again."
+    );
+
+  } finally {
+    setLoading(false);
+  }
+};
   return (
     <FormScreen>
       <BackButton

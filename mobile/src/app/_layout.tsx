@@ -1,116 +1,90 @@
+import {
+  useState,
+  useEffect,
+  useCallback,
+} from "react";
+
 import { Stack } from "expo-router";
 
 import {
-  ClerkProvider,
-  useAuth,
-} from "@clerk/expo";
-
-import { tokenCache } from
-  "@clerk/expo/token-cache";
+  onAuthStateChanged,
+} from "@react-native-firebase/auth";
 
 import {
-  ActivityIndicator,
-  View,
-} from "react-native";
+  auth,
+  SessionReady,
+} from "../services/firebase";
 
 import "../services/backgroundLocation";
 
-// ==========================================
-// AUTHENTICATED NAVIGATION
-// ==========================================
-
-function RootNavigator() {
-  const { isLoaded, isSignedIn } = useAuth();
-
-  if (!isLoaded) {
-    return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: "center",
-          alignItems: "center",
-          backgroundColor: "#F8FAFC",
-        }}
-      >
-        <ActivityIndicator
-          size="large"
-          color="#047857"
-        />
-      </View>
-    );
-  }
-
-  return (
-    <Stack>
-      {/* LOGIN AND ACCOUNT SYNC */}
-
-      <Stack.Screen
-        name="index"
-        options={{ headerShown: false }}
-      />
-
-      <Stack.Screen
-        name="register"
-        options={{ headerShown: false }}
-      />
-
-      {/* PROTECTED SCREENS */}
-
-      <Stack.Protected guard={!!isSignedIn}>
-        <Stack.Screen
-          name="home"
-          options={{ headerShown: false }}
-        />
-
-        <Stack.Screen
-          name="create-trip"
-          options={{ headerShown: false }}
-        />
-
-        <Stack.Screen
-          name="join-trip"
-          options={{ headerShown: false }}
-        />
-
-        <Stack.Screen
-          name="trip/[code]"
-          options={{ headerShown: false }}
-        />
-
-        <Stack.Screen
-          name="trip/[code]/map"
-          options={{ headerShown: false }}
-        />
-
-        <Stack.Screen
-          name="profile"
-          options={{ headerShown: false }}
-        />
-      </Stack.Protected>
-    </Stack>
-  );
-}
+import SyncToast from "../components/SyncToast";
 
 // ==========================================
 // ROOT LAYOUT
 // ==========================================
 
 export default function RootLayout() {
-  const publishableKey =
-    process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "";
+  const [sessionUid, setSessionUid] =
+    useState<string | null>(null);
 
-  if (!publishableKey) {
-    throw new Error(
-      "Missing Clerk publishable key."
-    );
-  }
+  // Listen for logout and account changes
+
+  useEffect(() => {
+    const unsubscribe =
+      onAuthStateChanged(auth, (user) => {
+        setSessionUid((previous) =>
+          previous === user?.uid
+            ? previous
+            : null
+        );
+      });
+
+    return unsubscribe;
+  }, []);
+
+  // Enable protected screens after backend sync
+
+  const markSessionReady = useCallback(() => {
+    const user = auth.currentUser;
+
+    if (user?.emailVerified) {
+      setSessionUid(user.uid);
+    }
+  }, []);
+
+  const signedIn = !!sessionUid;
 
   return (
-    <ClerkProvider
-      publishableKey={publishableKey}
-      tokenCache={tokenCache}
+    <SessionReady.Provider
+      value={markSessionReady}
     >
-      <RootNavigator />
-    </ClerkProvider>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+        }}
+      >
+        <Stack.Protected guard={!signedIn}>
+          <Stack.Screen name="index" />
+
+          <Stack.Screen name="register" />
+        </Stack.Protected>
+
+        <Stack.Protected guard={signedIn}>
+          <Stack.Screen name="home" />
+
+          <Stack.Screen name="create-trip" />
+
+          <Stack.Screen name="join-trip" />
+
+          <Stack.Screen name="trip/[code]" />
+
+          <Stack.Screen name="trip/[code]/map" />
+
+          <Stack.Screen name="profile" />
+        </Stack.Protected>
+      </Stack>
+
+      <SyncToast />
+    </SessionReady.Provider>
   );
 }

@@ -22,6 +22,7 @@
     "dotenv": "^17.2.1",
     "express": "^5.1.0",
     "fill-range": "^7.1.1",
+    "firebase-admin": "^14.7.0",
     "glob-parent": "^5.1.2",
     "has-flag": "^3.0.0",
     "haversine-distance": "^1.2.4",
@@ -48,10 +49,10 @@
     "undefsafe": "^2.0.5"
   },
   "scripts": {
-  "start": "node index.js",
-  "dev": "nodemon index.js",
-  "check": "node --check index.js"
-},
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "check": "node --check index.js"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",

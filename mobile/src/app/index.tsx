@@ -1,151 +1,484 @@
-import { useEffect, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import {
-  ActivityIndicator,
   View,
   Text,
+  TextInput,
   Pressable,
+  ScrollView,
   StyleSheet,
+  ActivityIndicator,
 } from "react-native";
-
-import { router } from "expo-router";
-
-import {
-  useAuth,
-  useClerk,
-} from "@clerk/expo";
-
-import {
-  AuthView,
-  useAuthViewState,
-} from "@clerk/expo/native-components";
 
 import { Ionicons } from "@expo/vector-icons";
 
+import { useLocalSearchParams } from "expo-router";
+
 import axios from "axios";
 
-import { API_URL } from "../constants/config";
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  updateProfile,
+  onAuthStateChanged,
+  reload,
+  getIdToken,
+  type User,
+} from "@react-native-firebase/auth";
+
+import {
+  auth,
+  googleLogin,
+  SessionReady,
+} from "../services/firebase";
+
+import {
+  syncFirebaseAccount,
+} from "../services/auth";
+
+import { logoutUser } from "../services/logout";
 
 import { saveSession } from "../services/storage";
 
+import {
+  waitForServer,
+} from "../services/serverWakeup";
+
+import {
+  showSuccess,
+  notify,
+} from "../services/toast";
+
+import GlobalLoader from "../components/GlobalLoader";
+
+type Mode = "login" | "signup" | "reset";
+
+// ==========================================
+// LOGIN SCREEN
+// ==========================================
+
 export default function LoginScreen() {
-  const { getToken, isSignedIn } = useAuth();
+  const params = useLocalSearchParams<{
+    mode?: string;
+  }>();
 
-  const { signOut } = useClerk();
+  const sessionReady = useContext(SessionReady);
 
-  const { isLoaded, isAuthFlowComplete } =
-    useAuthViewState();
+  const [mode, setMode] = useState<Mode>(
+    params.mode === "signup"
+      ? "signup"
+      : "login"
+  );
+
+  const [user, setUser] =
+    useState<User | null | undefined>(undefined);
+
+  const [email, setEmail] = useState("");
+
+  const [password, setPassword] =
+    useState("");
+
+  const [name, setName] = useState("");
+
+  const [showPassword, setShowPassword] =
+    useState(false);
+
+  const [busy, setBusy] = useState(false);
 
   const [error, setError] = useState("");
 
   const [retry, setRetry] = useState(0);
 
+  const [status, setStatus] =
+    useState("Starting SyncFleet...");
+
+  const freshLogin = useRef(false);
+
+  const verified = user?.emailVerified === true;
+
+  const signup = mode === "signup";
+
+  const reset = mode === "reset";
+
   // ==========================================
-  // CONNECT CLERK WITH SYNCFLEET
+  // FIREBASE AUTH LISTENER
   // ==========================================
 
   useEffect(() => {
-    if (
-      !isLoaded ||
-      !isSignedIn ||
-      !isAuthFlowComplete
-    ) {
+    const unsubscribe =
+      onAuthStateChanged(auth, (currentUser) => {
+        if (!currentUser) {
+          freshLogin.current = true;
+        }
+
+        setUser(currentUser);
+      });
+
+    return unsubscribe;
+  }, []);
+
+  // ==========================================
+  // SYNC WITH BACKEND
+  // ==========================================
+
+  useEffect(() => {
+    if (!user || !verified) {
       return;
     }
 
-    let active = true;
+    const controller = new AbortController();
 
-    async function syncAccount() {
+    const { signal } = controller;
+
+    async function syncAccount(
+      currentUser: User
+    ) {
       try {
         setError("");
 
-        const clerkToken = await getToken();
+        setStatus("Connecting to SyncFleet...");
 
-        if (!clerkToken) {
-          throw new Error("Session unavailable");
+        await waitForServer(
+          signal,
+          setStatus
+        );
+
+        if (signal.aborted) return;
+
+        setStatus("Preparing your trips...");
+
+        const firebaseToken =
+          await getIdToken(currentUser, true);
+
+        if (signal.aborted) return;
+
+        const data = await syncFirebaseAccount(
+          firebaseToken,
+          signal
+        );
+
+        if (
+          signal.aborted ||
+          auth.currentUser?.uid !== currentUser.uid
+        ) {
+          return;
         }
 
-        const response = await axios.post(
-          `${API_URL.replace(/\/$/, "")}/auth/clerk-sync`,
-
-          {},
-
-          {
-            headers: {
-              Authorization: `Bearer ${clerkToken}`,
-            },
-
-            timeout: 15000,
-          }
+        await saveSession(
+          data.token,
+          data.user
         );
 
-        if (!active) return;
+        if (
+          signal.aborted ||
+          auth.currentUser?.uid !== currentUser.uid
+        ) {
+          return;
+        }
 
-        const { token, user } = response.data;
+        sessionReady();
 
-        await saveSession(token, user);
+        if (freshLogin.current) {
+          freshLogin.current = false;
 
-        if (!active) return;
-
-        router.replace("/home");
+          notify.loginSuccess();
+        }
       } catch (err: unknown) {
-        if (!active) return;
+        if (signal.aborted) return;
 
-        setError(
+        if (__DEV__) {
+          console.log(
+            "Authentication sync failed",
+            axios.isAxiosError(err)
+              ? err.response?.status
+              : "Session error"
+          );
+        }
+
+        const message =
           axios.isAxiosError(err)
             ? err.response?.data?.message ||
-                "Unable to connect to SyncFleet."
-            : "Unable to start your session."
-        );
+              "Unable to connect to SyncFleet."
+            : "Unable to start your session.";
+
+        setError(message);
       }
     }
 
-    void syncAccount();
+    void syncAccount(user);
 
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [
-    isLoaded,
-    isSignedIn,
-    isAuthFlowComplete,
-    getToken,
+    user,
+    verified,
     retry,
+    sessionReady,
   ]);
+
+  // ==========================================
+  // HANDLE FIREBASE ERRORS
+  // ==========================================
+
+  async function run(
+    action: () => Promise<void>
+  ) {
+    if (busy) return;
+
+    try {
+      setBusy(true);
+
+      setError("");
+
+      await action();
+    } catch (err: unknown) {
+      const code = (
+        err as { code?: string }
+      )?.code;
+
+      if (__DEV__) {
+        console.log("Firebase error:", code);
+      }
+
+      switch (code) {
+        case "auth/invalid-email":
+          setError("Enter a valid email address.");
+          break;
+
+        case "auth/weak-password":
+          setError("Choose a stronger password.");
+          break;
+
+        case "auth/email-already-in-use":
+          setError(
+            "Email already registered. Try signing in."
+          );
+          break;
+
+        case "auth/invalid-credential":
+        case "auth/wrong-password":
+        case "auth/user-not-found":
+          setError("Invalid email or password.");
+          break;
+
+        case "auth/network-request-failed":
+          setError("Check your internet connection.");
+          break;
+
+        case "auth/too-many-requests":
+          setError(
+            "Too many attempts. Please try later."
+          );
+          break;
+
+        default:
+          setError(
+            "Unable to complete this action. Try again."
+          );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ==========================================
+  // LOGIN / REGISTER / RESET
+  // ==========================================
+
+  async function submit() {
+    const address = email.trim();
+
+    if (!address) {
+      setError("Enter your email address.");
+      return;
+    }
+
+    if (reset) {
+      try {
+        await sendPasswordResetEmail(
+          auth,
+          address
+        );
+      } catch (err) {
+        if (
+          (err as { code?: string }).code !==
+          "auth/user-not-found"
+        ) {
+          throw err;
+        }
+      }
+
+      showSuccess(
+        "Check your inbox",
+        "If eligible, a password reset link will arrive shortly."
+      );
+
+      changeMode("login");
+
+      return;
+    }
+
+    if (!password) {
+      setError("Enter your password.");
+      return;
+    }
+
+    if (signup) {
+      if (!name.trim()) {
+        setError("Enter your full name.");
+        return;
+      }
+
+      if (password.length < 6) {
+        setError(
+          "Password must contain at least 6 characters."
+        );
+
+        return;
+      }
+
+      const result =
+        await createUserWithEmailAndPassword(
+          auth,
+          address,
+          password
+        );
+
+      setPassword("");
+
+      await updateProfile(result.user, {
+        displayName: name.trim(),
+      });
+
+      await sendEmailVerification(
+        result.user
+      );
+
+      showSuccess(
+        "Verification email sent",
+        "Check your inbox to activate your account."
+      );
+
+      return;
+    }
+
+    await signInWithEmailAndPassword(
+      auth,
+      address,
+      password
+    );
+
+    setPassword("");
+  }
+
+  // ==========================================
+  // CHANGE AUTH MODE
+  // ==========================================
+
+  function changeMode(next: Mode) {
+    setMode(next);
+
+    setError("");
+
+    setPassword("");
+
+    setShowPassword(false);
+  }
+
+  async function switchAccount() {
+    const result = await logoutUser();
+
+    changeMode("login");
+
+    if (!result.trackingStopped) {
+      setError(
+        "Signed out. Please check location tracking in phone settings."
+      );
+    }
+  }
+
+  // ==========================================
+  // REUSABLE BUTTON
+  // ==========================================
+
+  function button(
+    title: string,
+    action: () => void,
+    primary = false
+  ) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={action}
+        style={({ pressed }) => [
+          styles.button,
+
+          primary
+            ? styles.primaryButton
+            : styles.secondaryButton,
+
+          (pressed || busy) && {
+            opacity: 0.65,
+          },
+        ]}
+      >
+        {busy && primary ? (
+          <ActivityIndicator color="#FFFFFF" />
+        ) : (
+          <Text
+            style={[
+              styles.buttonText,
+              {
+                color: primary
+                  ? "#FFFFFF"
+                  : "#047857",
+              },
+            ]}
+          >
+            {title}
+          </Text>
+        )}
+      </Pressable>
+    );
+  }
 
   // ==========================================
   // LOADING
   // ==========================================
 
-  if (!isLoaded) {
+  if (
+    user === undefined ||
+    (verified && !error)
+  ) {
     return (
-      <View style={styles.container}>
-        <ActivityIndicator
-          size="large"
-          color="#047857"
-        />
-      </View>
+      <GlobalLoader
+        fullScreen
+        size={160}
+        message={status}
+      />
     );
   }
 
   // ==========================================
-  // CLERK AUTHENTICATION
-  // ==========================================
-
-  if (!isAuthFlowComplete || !isSignedIn) {
-    return <AuthView isDismissible={false} />;
-  }
-
-  // ==========================================
-  // SYNCING ACCOUNT
+  // AUTH UI
   // ==========================================
 
   return (
-    <View style={styles.container}>
+    <ScrollView
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.container}
+    >
       <View style={styles.logoBox}>
         <Ionicons
           name="navigate"
-          size={40}
+          size={38}
           color="#FFFFFF"
         />
       </View>
@@ -161,70 +494,278 @@ export default function LoginScreen() {
         Keep your group together.
       </Text>
 
-      {error ? (
-        <>
-          <Text style={styles.error}>
-            {error}
-          </Text>
+      <View style={styles.card}>
+        {user ? (
+          <>
+            {!verified ? (
+              <>
+                <Text style={styles.heading}>
+                  Verify your email
+                </Text>
 
-          <Pressable
-            style={styles.button}
-            onPress={() => {
-              setError("");
-              setRetry((old) => old + 1);
-            }}
-          >
-            <Text style={styles.buttonText}>
-              Try again
+                <Text style={styles.description}>
+                  Open the verification link sent to
+                  {" "}{user.email}, then return here.
+                </Text>
+
+                {button(
+                  "I've verified my email",
+                  () =>
+                    void run(async () => {
+                      await reload(user);
+
+                      const refreshed =
+                        auth.currentUser;
+
+                      if (!refreshed?.emailVerified) {
+                        setError(
+                          "Email is still unverified."
+                        );
+
+                        return;
+                      }
+
+                      setUser(refreshed);
+
+                      setRetry((old) => old + 1);
+                    }),
+                  true
+                )}
+
+                {button(
+                  "Resend verification email",
+                  () =>
+                    void run(async () => {
+                      await sendEmailVerification(
+                        user
+                      );
+
+                      showSuccess(
+                        "Verification email sent"
+                      );
+                    })
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.heading}>
+                  Connection failed
+                </Text>
+
+                {button(
+                  "Try again",
+                  () => {
+                    setError("");
+
+                    setRetry((old) => old + 1);
+                  },
+                  true
+                )}
+              </>
+            )}
+
+            {!!error && (
+              <Text style={styles.error}>
+                {error}
+              </Text>
+            )}
+
+            {button(
+              "Use another account",
+              () => void run(switchAccount)
+            )}
+          </>
+        ) : (
+          <>
+            <Text style={styles.heading}>
+              {signup
+                ? "Create your account"
+                : reset
+                  ? "Forgot password?"
+                  : "Welcome back"}
             </Text>
-          </Pressable>
 
-          <Pressable
-            onPress={() => void signOut()}
-          >
-            <Text style={styles.logout}>
-              Use another account
+            <Text style={styles.description}>
+              {signup
+                ? "Start travelling together."
+                : reset
+                  ? "Enter your email to receive a reset link."
+                  : "Sign in to continue your journey."}
             </Text>
-          </Pressable>
-        </>
-      ) : (
-        <>
-          <ActivityIndicator
-            size="large"
-            color="#047857"
-          />
 
-          <Text style={styles.loadingText}>
-            Preparing your trips...
-          </Text>
-        </>
-      )}
-    </View>
+            {signup && (
+              <TextInput
+                style={styles.input}
+                placeholder="Full name"
+                placeholderTextColor="#94A3B8"
+                value={name}
+                onChangeText={setName}
+                editable={!busy}
+                maxLength={80}
+                autoCapitalize="words"
+              />
+            )}
+
+            <TextInput
+              style={styles.input}
+              placeholder="Email address"
+              placeholderTextColor="#94A3B8"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              value={email}
+              onChangeText={setEmail}
+              editable={!busy}
+            />
+
+            {!reset && (
+              <View style={styles.passwordBox}>
+                <TextInput
+                  style={styles.passwordInput}
+                  placeholder="Password"
+                  placeholderTextColor="#94A3B8"
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={password}
+                  onChangeText={setPassword}
+                  editable={!busy}
+                />
+
+                <Pressable
+                  accessibilityLabel={
+                    showPassword
+                      ? "Hide password"
+                      : "Show password"
+                  }
+                  hitSlop={12}
+                  onPress={() =>
+                    setShowPassword(
+                      (old) => !old
+                    )
+                  }
+                >
+                  <Ionicons
+                    name={
+                      showPassword
+                        ? "eye-off-outline"
+                        : "eye-outline"
+                    }
+                    size={22}
+                    color="#64748B"
+                  />
+                </Pressable>
+              </View>
+            )}
+
+            {!signup && !reset && (
+              <Pressable
+                disabled={busy}
+                onPress={() => changeMode("reset")}
+              >
+                <Text style={styles.forgot}>
+                  Forgot password?
+                </Text>
+              </Pressable>
+            )}
+
+            {!!error && (
+              <Text style={styles.error}>
+                {error}
+              </Text>
+            )}
+
+            {button(
+              signup
+                ? "Create account"
+                : reset
+                  ? "Send reset link"
+                  : "Sign in",
+              () => void run(submit),
+              true
+            )}
+
+            {!reset && (
+              <>
+                <View style={styles.divider}>
+                  <View style={styles.line} />
+
+                  <Text style={styles.or}>
+                    OR
+                  </Text>
+
+                  <View style={styles.line} />
+                </View>
+
+                <Pressable
+                  disabled={busy}
+                  style={styles.googleButton}
+                  onPress={() =>
+                    void run(googleLogin)
+                  }
+                >
+                  <Ionicons
+                    name="logo-google"
+                    size={22}
+                    color="#334155"
+                  />
+
+                  <Text style={styles.googleText}>
+                    Continue with Google
+                  </Text>
+                </Pressable>
+              </>
+            )}
+
+            {button(
+              signup
+                ? "Already have an account? Sign in"
+                : reset
+                  ? "Back to sign in"
+                  : "New here? Create an account",
+              () =>
+                changeMode(
+                  signup || reset
+                    ? "login"
+                    : "signup"
+                )
+            )}
+          </>
+        )}
+      </View>
+    </ScrollView>
   );
 }
 
+// ==========================================
+// STYLES
+// ==========================================
+
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
-    backgroundColor: "#F8FAFC",
-    alignItems: "center",
+    flexGrow: 1,
     justifyContent: "center",
-    padding: 24,
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 22,
+    paddingVertical: 50,
   },
 
   logoBox: {
-    width: 80,
-    height: 80,
+    width: 76,
+    height: 76,
     borderRadius: 24,
     backgroundColor: "#047857",
-    alignItems: "center",
+    alignSelf: "center",
     justifyContent: "center",
-    marginBottom: 16,
+    alignItems: "center",
+    marginBottom: 14,
   },
 
   logo: {
     fontSize: 36,
     fontWeight: "900",
+    textAlign: "center",
     color: "#0F172A",
     letterSpacing: -1,
   },
@@ -232,38 +773,137 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: 15,
     color: "#64748B",
-    marginTop: 6,
-    marginBottom: 32,
-  },
-
-  loadingText: {
-    marginTop: 14,
-    color: "#64748B",
-    fontSize: 14,
-  },
-
-  error: {
-    color: "#DC2626",
     textAlign: "center",
-    marginBottom: 20,
+    marginTop: 5,
+    marginBottom: 30,
+  },
+
+  card: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    width: "100%",
+    maxWidth: 460,
+    alignSelf: "center",
+  },
+
+  heading: {
+    fontSize: 24,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginBottom: 6,
+  },
+
+  description: {
+    fontSize: 14,
+    color: "#64748B",
+    lineHeight: 21,
+    marginBottom: 24,
+  },
+
+  input: {
+    minHeight: 54,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    fontSize: 15,
+    color: "#0F172A",
+    marginBottom: 14,
+  },
+
+  passwordBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    minHeight: 54,
+    marginBottom: 12,
+  },
+
+  passwordInput: {
+    flex: 1,
+    minHeight: 52,
+    color: "#0F172A",
+    fontSize: 15,
+  },
+
+  forgot: {
+    color: "#047857",
+    fontWeight: "700",
+    textAlign: "right",
+    marginBottom: 16,
   },
 
   button: {
-    backgroundColor: "#047857",
-    paddingHorizontal: 30,
-    paddingVertical: 15,
+    minHeight: 51,
     borderRadius: 14,
+    justifyContent: "center",
+    alignItems: "center",
+    marginTop: 8,
+    paddingHorizontal: 8,
+  },
+
+  primaryButton: {
+    backgroundColor: "#047857",
+  },
+
+  secondaryButton: {
+    backgroundColor: "transparent",
   },
 
   buttonText: {
-    color: "#FFFFFF",
+    fontSize: 15,
     fontWeight: "700",
-    fontSize: 16,
+    textAlign: "center",
   },
 
-  logout: {
-    color: "#047857",
-    marginTop: 20,
+  divider: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginVertical: 22,
+    gap: 12,
+  },
+
+  line: {
+    flex: 1,
+    height: 1,
+    backgroundColor: "#E2E8F0",
+  },
+
+  or: {
+    fontSize: 12,
     fontWeight: "600",
+    color: "#94A3B8",
+  },
+
+  googleButton: {
+    minHeight: 54,
+    borderRadius: 14,
+    borderColor: "#CBD5E1",
+    borderWidth: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+  },
+
+  googleText: {
+    color: "#0F172A",
+    fontSize: 15,
+    fontWeight: "600",
+  },
+
+  error: {
+    fontSize: 14,
+    color: "#DC2626",
+    marginVertical: 12,
+    textAlign: "center",
   },
 });

@@ -4,33 +4,48 @@ module.exports = ({ config }) => {
   const mapsApiKey =
     process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 
-  const webClientId =
-    process.env.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID;
-
-  const androidClientId =
-    process.env.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID;
-
   if (!mapsApiKey) {
-    throw new Error("Google Maps API key missing.");
-  }
-
-  if (!webClientId || !androidClientId) {
-    throw new Error("Google OAuth Client IDs missing.");
-  }
-
-  if (webClientId === androidClientId) {
     throw new Error(
-      "Google Web and Android Client IDs must be different."
+      "Google Maps API key missing."
     );
   }
+
+  const plugins = (config.plugins ?? []).filter(
+    (plugin) => {
+      const name = Array.isArray(plugin)
+        ? plugin[0]
+        : plugin;
+
+      return ![
+        "@clerk/expo",
+        "@clerk/expo-native-components",
+        "react-native-maps",
+        "expo-build-properties",
+        "@react-native-firebase/app",
+        "@react-native-firebase/auth",
+        "@react-native-google-signin/google-signin",
+      ].includes(name);
+    }
+  );
 
   return {
     ...config,
 
-    plugins: [
-      ...(config.plugins ?? []),
+    android: {
+      ...config.android,
 
-      // Google Maps
+      googleServicesFile:
+        "./google-services.json",
+    },
+
+    plugins: [
+      ...plugins,
+
+      "@react-native-firebase/app",
+
+      "@react-native-firebase/auth",
+
+      "@react-native-google-signin/google-signin",
 
       [
         "react-native-maps",
@@ -38,8 +53,6 @@ module.exports = ({ config }) => {
           androidGoogleMapsApiKey: mapsApiKey,
         },
       ],
-
-      // Android WorkManager crash fix
 
       [
         "expo-build-properties",
@@ -53,15 +66,5 @@ module.exports = ({ config }) => {
         },
       ],
     ],
-
-    extra: {
-      ...config.extra,
-
-      EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID:
-        webClientId,
-
-      EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID:
-        androidClientId,
-    },
   };
 };

@@ -7,6 +7,7 @@ import {
 import {
   getProfile,
   syncClerkUser,
+  syncFirebaseUser,
 } from "../controllers/authController.js";
 
 import {
@@ -15,7 +16,18 @@ import {
 
 const authRoutes = Router();
 
-// Clerk authentication
+// ==========================================
+// FIREBASE AUTHENTICATION
+// ==========================================
+
+authRoutes.post(
+  "/firebase-sync",
+  syncFirebaseUser
+);
+
+// ==========================================
+// LEGACY CLERK AUTHENTICATION
+// ==========================================
 
 authRoutes.post(
   "/clerk-sync",
@@ -23,7 +35,9 @@ authRoutes.post(
   syncClerkUser
 );
 
-// Existing SyncFleet authentication
+// ==========================================
+// USER PROFILE
+// ==========================================
 
 authRoutes.get(
   "/me",

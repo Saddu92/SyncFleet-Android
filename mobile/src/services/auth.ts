@@ -1,4 +1,8 @@
+import axios from "axios";
+
 import { api } from "./api";
+
+import { API_URL } from "../constants/config";
 
 import type {
   StoredUser,
@@ -14,45 +18,45 @@ export type AuthResponse = {
 };
 
 // ==========================================
-// LOGIN
+// FIREBASE BACKEND SYNC
 // ==========================================
 
-export async function login(
-  email: string,
-  password: string
+export async function syncFirebaseAccount(
+  firebaseToken: string,
+  signal?: AbortSignal
 ): Promise<AuthResponse> {
   const response =
-    await api.post<AuthResponse>(
-      "/auth/login",
+    await axios.post<AuthResponse>(
+      `${API_URL.replace(/\/$/, "")}/auth/firebase-sync`,
+      {},
       {
-        email: email.trim().toLowerCase(),
-        password,
+        headers: {
+          Authorization: `Bearer ${firebaseToken}`,
+        },
+
+        timeout: 20000,
+
+        signal,
       }
     );
 
-  return response.data;
-}
+  const { token, user } = response.data;
 
-// ==========================================
-// REGISTER
-// ==========================================
-
-export async function register(
-  name: string,
-  email: string,
-  password: string
-): Promise<AuthResponse> {
-  const response =
-    await api.post<AuthResponse>(
-      "/auth/register",
-      {
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
-        password,
-      }
+  if (
+    !token ||
+    !user?.id ||
+    !user.name ||
+    !user.email
+  ) {
+    throw new Error(
+      "Invalid account information."
     );
+  }
 
-  return response.data;
+  return {
+    token,
+    user,
+  };
 }
 
 // ==========================================
@@ -67,7 +71,11 @@ export async function getProfile():
 
   const user = response.data.user;
 
-  if (!user?.id || !user.name || !user.email) {
+  if (
+    !user?.id ||
+    !user.name ||
+    !user.email
+  ) {
     throw new Error(
       "Invalid profile response."
     );

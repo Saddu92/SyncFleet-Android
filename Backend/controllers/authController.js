@@ -5,6 +5,9 @@ import {
   clerkClient,
   getAuth,
 } from "@clerk/express";
+import {
+  getFirebaseAuth,
+} from "../config/firebase.js";
 
 // ==========================================
 // GENERATE TOKEN
@@ -339,6 +342,168 @@ export const syncClerkUser = async (
 
     return res.status(500).json({
       message: "Unable to synchronize account.",
+    });
+  }
+};
+
+// ==========================================
+// FIREBASE AUTHENTICATION
+// ==========================================
+
+export const syncFirebaseUser = async (
+  req,
+  res
+) => {
+  try {
+    const authorization =
+      req.get("authorization");
+
+    const firebaseToken =
+      authorization?.match(
+        /^Bearer (\S+)$/i
+      )?.[1];
+
+    if (!firebaseToken) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    // Firebase Admin initialization
+
+    const firebaseAuth = getFirebaseAuth();
+
+    let decoded;
+
+    try {
+      decoded =
+        await firebaseAuth.verifyIdToken(
+          firebaseToken
+        );
+    } catch (error) {
+      console.error(
+        "Firebase verification failed:",
+        error.code
+      );
+
+      return res.status(401).json({
+        message:
+          "Your session is invalid or expired. Please sign in again.",
+      });
+    }
+
+    // Verify authentication provider
+
+    const provider =
+      decoded.firebase?.sign_in_provider;
+
+    if (
+      !["google.com", "password"].includes(
+        provider
+      )
+    ) {
+      return res.status(403).json({
+        message:
+          "Unsupported sign-in method.",
+      });
+    }
+
+    // Verify email
+
+    if (
+      !decoded.email ||
+      decoded.email_verified !== true
+    ) {
+      return res.status(403).json({
+        message:
+          "Please verify your email address.",
+      });
+    }
+
+    const firebaseUid = decoded.uid;
+
+    const email = decoded.email
+      .trim()
+      .toLowerCase();
+
+    const name =
+      String(decoded.name || "")
+        .trim()
+        .slice(0, 80) ||
+      email.split("@")[0].slice(0, 80);
+
+    // Find existing Firebase account
+
+    let user = await User.findOne({
+      firebaseUid,
+    });
+
+    if (!user) {
+      // Protect existing Clerk accounts
+
+      const existingUser =
+        await User.findOne({
+          email,
+        });
+
+      if (existingUser) {
+        return res.status(409).json({
+          message:
+            "An existing SyncFleet account uses this email. Account migration is required.",
+
+          code: "ACCOUNT_MIGRATION_REQUIRED",
+        });
+      }
+
+      // Create new Firebase user
+
+      user = await User.create({
+        firebaseUid,
+        name,
+        email,
+      });
+
+      console.log(
+        "✅ Firebase account created"
+      );
+    }
+
+    if (user.email !== email) {
+      return res.status(409).json({
+        message:
+          "Account email has changed. Account verification is required.",
+      });
+    }
+
+    // Generate existing SyncFleet JWT
+
+    const token = generateToken(user._id);
+
+    console.log(
+      "✅ Firebase authentication successful"
+    );
+
+    return res.status(200).json({
+      user: formatUser(user),
+      token,
+    });
+  } catch (error) {
+    console.error(
+      "Firebase synchronization failed:",
+      error.name,
+      error.code
+    );
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message:
+          "Account already exists. Please retry.",
+      });
+    }
+
+    return res.status(500).json({
+      message:
+        "Unable to synchronize your account.",
     });
   }
 };

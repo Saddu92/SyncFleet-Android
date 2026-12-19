@@ -2,6 +2,7 @@ import {
   useCallback,
   useRef,
   useState,
+  useEffect
 } from "react";
 
 import {
@@ -30,6 +31,11 @@ import { getUser } from "../services/storage";
 
 import { colors } from "../components/FormUI";
 
+import { showSuccess } from "../services/toast";
+
+import GlobalLoader from "../components/GlobalLoader";
+
+import HomeEntry from "../components/HomeEntry";
 // ==========================================
 // TYPES
 // ==========================================
@@ -57,6 +63,8 @@ type Trip = {
 // ==========================================
 
 export default function HomeScreen() {
+ 
+  
   const [trips, setTrips] =
     useState<Trip[]>([]);
 
@@ -125,6 +133,8 @@ export default function HomeScreen() {
   // REFRESH WHEN SCREEN OPENS
   // ==========================================
 
+
+  
   useFocusEffect(
     useCallback(() => {
       let active = true;
@@ -178,6 +188,7 @@ export default function HomeScreen() {
   }
 
   return (
+  <View style={{ flex: 1 }}>
     <SafeAreaView style={styles.screen}>
       <ScrollView
         showsVerticalScrollIndicator={false}
@@ -375,16 +386,12 @@ export default function HomeScreen() {
         {/* LOADING */}
 
         {loading ? (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator
-              size="large"
-              color={colors.primary}
-            />
-
-            <Text style={styles.loadingText}>
-              Loading your trips...
-            </Text>
-          </View>
+         <View style={styles.loadingBox}>
+  <GlobalLoader
+    size={140}
+    message="Loading your trips..."
+  />
+</View>
         ) : errorMessage ? (
           /* ERROR STATE */
 
@@ -587,9 +594,15 @@ export default function HomeScreen() {
             </Pressable>
           ))
         )}
-      </ScrollView>
+        </ScrollView>
     </SafeAreaView>
-  );
+
+    {/* HOME ENTRY ANIMATION */}
+
+    <HomeEntry />
+
+  </View>
+);
 }
 
 // ==========================================

@@ -2,15 +2,18 @@ import { Platform } from "react-native";
 
 import * as Location from "expo-location";
 
-import * as TaskManager from
-  "expo-task-manager";
+import * as TaskManager from "expo-task-manager";
 
 import { removeToken } from "./storage";
 
 import { disconnectSocket } from "./socket";
 
+import {
+  endFirebaseSession,
+} from "./firebase";
+
 // ==========================================
-// STOP REGISTERED LOCATION TRACKING
+// STOP BACKGROUND TRACKING
 // ==========================================
 
 async function stopBackgroundTracking() {
@@ -47,7 +50,7 @@ async function stopBackgroundTracking() {
 }
 
 // ==========================================
-// LOGOUT
+// COMPLETE LOGOUT
 // ==========================================
 
 export async function logoutUser() {
@@ -68,7 +71,11 @@ export async function logoutUser() {
     }
   }
 
-  await removeToken();
+  try {
+    await endFirebaseSession();
+  } finally {
+    await removeToken();
+  }
 
   return {
     trackingStopped,

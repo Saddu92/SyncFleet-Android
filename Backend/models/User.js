@@ -3,7 +3,15 @@ import bcrypt from "bcryptjs";
 
 const UserSchema = new mongoose.Schema(
   {
+    // Existing Clerk accounts
     clerkId: {
+      type: String,
+      unique: true,
+      sparse: true,
+    },
+
+    // Firebase authentication
+    firebaseUid: {
       type: String,
       unique: true,
       sparse: true,
@@ -24,11 +32,12 @@ const UserSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Legacy password accounts
     password: {
       type: String,
 
       required: function () {
-        return !this.clerkId;
+        return !this.clerkId && !this.firebaseUid;
       },
 
       minlength: 6,

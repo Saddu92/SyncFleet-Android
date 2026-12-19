@@ -1,5 +1,5 @@
   import { useEffect, useState,  useMemo,
-  memo, } from "react";
+  memo,  useCallback, } from "react";
 
   import {
     View,
@@ -65,10 +65,13 @@
     getMemberBadge,
   } from "./MemberMarker";
 
-  import { MembersPanel } from "./MembersPanel";
+  import { TripMembersSheet } from "./TripMembersSheet";
   import { GeofenceToast } from "./GeofenceToast";
   import { NavigationBanner } from "./NavigationBanner";
-  import { TripBottomPanel } from "./TripBottomPanel";
+  import {
+  TripBottomPanel,
+  useTripMapUI,
+} from "./TripBottomPanel";
   import { StationaryPrompt } from "./StationaryPrompt";
   import { AutoVoicePlayer } from "./AutoVoicePlayer";
 
@@ -89,6 +92,8 @@ import { useBatteryStatus } from "./useBatteryStatus";
 
 import { LowBatteryBadge } from "./LowBatteryBadge";
 
+import GlobalLoader from "../../components/GlobalLoader";
+
   // ==========================================
   // MAIN TRIP MAP SCREEN
   // ==========================================
@@ -102,6 +107,7 @@ import { LowBatteryBadge } from "./LowBatteryBadge";
     roomCode,
   }: Props) {
     const insets = useSafeAreaInsets();
+    const mapUI = useTripMapUI();
 
     // ==========================================
     // LOCAL UI STATE
@@ -109,8 +115,29 @@ import { LowBatteryBadge } from "./LowBatteryBadge";
 
     const [follow, setFollow] = useState(true);
 
-    const [showMembers, setShowMembers] =
-      useState(false);
+    // ==========================================
+// MEMBERS PANEL
+// ==========================================
+
+const [showMembers, setShowMembers] =
+  useState(false);
+
+const [selectedId, selectMember] =
+  useState<string | null>(null);
+
+// Close members panel and restore ETA
+
+const closeSheet = useCallback(() => {
+  setShowMembers(false);
+  selectMember(null);
+}, []);
+
+// Open all trip members
+
+const openMembers = useCallback(() => {
+  selectMember(null);
+  setShowMembers(true);
+}, []);
 
     // ==========================================
     // TRIP DATA
@@ -306,12 +333,16 @@ const {
 useEffect(() => {
   if (!incomingSOS) return;
 
-  setShowMembers(false);
+  closeSheet();
+}, [incomingSOS, closeSheet]);
+
+useEffect(() => {
+  if (!incomingSOS) return;
 
   if (chat.visible) {
     chat.closeChat();
   }
-}, [incomingSOS, chat.visible, chat.closeChat]);  
+}, [incomingSOS, chat.visible, chat.closeChat]);
 
     const error = tripError || joinError;
 
@@ -392,19 +423,15 @@ useEffect(() => {
     if (loading) {
       return (
         <View style={styles.center}>
-          <Stack.Screen
-            options={{ headerShown: false }}
-          />
+  <Stack.Screen
+    options={{ headerShown: false }}
+  />
 
-          <ActivityIndicator
-            size="large"
-            color="#00684E"
-          />
-
-          <Text style={styles.loadingText}>
-            Loading SyncFleet…
-          </Text>
-        </View>
+  <GlobalLoader
+    size={160}
+    message="Preparing your navigation..."
+  />
+</View>
       );
     }
   // ==========================================
@@ -677,6 +704,46 @@ useEffect(() => {
           ref={mapRef}
           provider={PROVIDER_GOOGLE}
           style={styles.map}
+          userInterfaceStyle={mapUI.dark ? "dark" : "light"}
+customMapStyle={mapUI.mapStyle}
+onMarkerPress={({ nativeEvent }) => {
+  const id = nativeEvent.id;
+
+  if (
+    chat.visible ||
+    !id?.startsWith("trip-member:")
+  ) {
+    return;
+  }
+
+  const socketId = id.slice(
+    "trip-member:".length
+  );
+
+  if (!session.roomMembers[socketId]) {
+    return;
+  }
+
+  selectMember(socketId);
+
+  setShowMembers(true);
+}}
+
+onPress={(event) => {
+  if (
+    event.nativeEvent.action ===
+    "marker-press"
+  ) {
+    return;
+  }
+
+  if (showMembers) {
+    closeSheet();
+    return;
+  }
+
+  mapUI.collapse();
+}}
           initialRegion={{
             latitude:
               fix?.latitude ??
@@ -745,16 +812,27 @@ useEffect(() => {
                 }}
                 radius={geofence.radius}
                 fillColor={
-                  mineOutside
-                    ? "#FACC1518"
-                    : "#10B98112"
-                }
-                strokeColor={
-                  mineOutside
-                    ? "#EAB308"
-                    : "#10B981BB"
-                }
-                strokeWidth={2}
+  mineOutside
+    ? mapUI.dark
+      ? "#FACC1528"
+      : "#F59E0B30"
+    : mapUI.dark
+      ? "#10B98125"
+      : "#05966930"
+}
+
+strokeColor={
+  mineOutside
+    ? mapUI.dark
+      ? "#FACC15"
+      : "#B45309"
+    : mapUI.dark
+      ? "#34D399"
+      : "#047857"
+}
+
+strokeWidth={3}
+                
                 zIndex={1}
               />
             )}
@@ -940,52 +1018,38 @@ useEffect(() => {
           retryGPS={retryGPS}
         />
 
-        {/* TOP ACTION BUTTONS */}
+    {/* TOP ACTION BUTTONS */}
 
-        <View style={styles.actionRow}>
-          <Pressable
-            style={styles.exitButton}
-            onPress={() => router.back()}
-          >
-            <Text style={styles.exitText}>
-              ‹ Exit
-            </Text>
-          </Pressable>
+<View style={styles.actionRow}>
+  <Pressable
+    style={styles.exitButton}
+    onPress={() => router.back()}
+  >
+    <Text style={styles.exitText}>
+      ‹ Exit
+    </Text>
+  </Pressable>
 
-        <Pressable
-  style={[
-    styles.groupButton,
-    mySOS && {
-      backgroundColor: "#DC2626",
-      borderWidth: 2,
-      borderColor: "#FFFFFF",
-    },
-  ]}
-  onPress={mySOS ? clearMySOS : groupView}
-  disabled={!mySOS && !mapLoaded}
->
-  <Text style={styles.whiteText}>
-    {mySOS ? "End SOS" : "Group"}
-  </Text>
-</Pressable>
+  <View style={{ flex: 1 }} />
 
-          <View style={{ flex: 1 }} />
-
-          <Pressable
-            style={styles.membersButton}
-            onPress={() =>
-              setShowMembers(
-                (visible) => !visible
-              )
-            }
-          >
-            <Text style={styles.whiteText}>
-              {showMembers
-                ? "Close"
-                : "Members (" + onlineCount + ")"}
-            </Text>
-          </Pressable>
-        </View>
+  {mySOS && (
+    <Pressable
+      style={[
+        styles.groupButton,
+        {
+          backgroundColor: "#DC2626",
+          borderWidth: 2,
+          borderColor: "#FFFFFF",
+        },
+      ]}
+      onPress={clearMySOS}
+    >
+      <Text style={styles.whiteText}>
+        End SOS
+      </Text>
+    </Pressable>
+  )}
+</View>
 
         {/* GEOFENCE NOTIFICATIONS */}
 
@@ -996,47 +1060,86 @@ useEffect(() => {
 
         {/* MEMBERS PANEL */}
 
-       {showMembers && (
-  <MembersPanel
+
+{showMembers && !chat.visible && (
+  <TripMembersSheet
     session={session}
 
     fix={fix}
+
+    progress={progress}
+
+    status={status}
+
+    dark={mapUI.dark}
+
+    selectedId={selectedId}
+
+    onClose={closeSheet}
+
+    onAll={openMembers}
+
+    onGroup={groupView}
+
+    mapLoaded={mapLoaded}
 
     memberStyle={memberStyle}
 
     focusMemberOnMap={focusMemberOnMap}
 
-    backgroundEnabled={backgroundEnabled}
+    backgroundEnabled={
+      backgroundEnabled
+    }
 
     onToggleBackground={
       toggleBackgroundTracking
     }
 
     trackingBusy={trackingBusy}
+
+    lowBatteryUsers={lowBatteryUsers}
   />
 )}
 
         {/* BOTTOM TRAVEL DASHBOARD */}
 
-        <TripBottomPanel
-          fix={fix}
-          progress={progress}
-          status={status}
-          socketConnected={socketConnected}
-          roomJoined={roomJoined}
-          mineOutside={mineOutside}
-          otherCount={others.length}
-          mapLoaded={mapLoaded}
-          follow={follow}
-          onToggle={() => {
-            if (follow) {
-              overview();
-            } else {
-              setShowMembers(false);
-              setFollow(true);
-            }
-          }}
-        />
+       {/* BOTTOM TRAVEL DASHBOARD */}
+
+{!showMembers && !chat.visible && (
+  <TripBottomPanel
+    ui={mapUI}
+
+  onMembers={openMembers}
+
+  onlineCount={onlineCount}
+    fix={fix}
+
+    progress={progress}
+
+    status={status}
+
+    socketConnected={socketConnected}
+
+    roomJoined={roomJoined}
+
+    mineOutside={mineOutside}
+
+    otherCount={others.length}
+
+    mapLoaded={mapLoaded}
+
+    follow={follow}
+
+    onToggle={() => {
+      if (follow) {
+        overview();
+      } else {
+        setShowMembers(false);
+        setFollow(true);
+      }
+    }}
+  />
+)}
         {/* TRIP COMMUNICATION BUTTON */}
 
         {/* INCOMING MESSAGE NOTIFICATION */}
@@ -1100,7 +1203,10 @@ useEffect(() => {
     />
   )}
 
-{!showMembers && !chat.visible && !sosActive && (
+{!showMembers &&
+  !chat.visible &&
+  !sosActive &&
+  mapUI.panel !== "expanded" && (
     <CommunicationButton
       unread={chat.unread}
       onPress={() => {

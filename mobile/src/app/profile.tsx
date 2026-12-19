@@ -1,8 +1,4 @@
-import {
-  useCallback,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useRef, useState } from "react";
 
 import {
   ActivityIndicator,
@@ -15,194 +11,148 @@ import {
   View,
 } from "react-native";
 
-import {
-  router,
-  Stack,
-  useFocusEffect,
-  
-} from "expo-router";
+import { router, Stack, useFocusEffect } from "expo-router";
 
 import { Ionicons } from "@expo/vector-icons";
 
 import Constants from "expo-constants";
 
-import { SafeAreaView } from
-  "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors } from "../components/FormUI";
 
 import { getProfile } from "../services/auth";
 
-import {
-  getUser,
-  saveUser,
-  type StoredUser,
-} from "../services/storage";
+import { getUser, saveUser, type StoredUser } from "../services/storage";
 
 import { getMyRooms } from "../services/room";
 
 import { logoutUser } from "../services/logout";
-import { useClerk } from "@clerk/expo";
+// import { useClerk } from "@clerk/expo";
 
+import { notify, showError } from "../services/toast";
+
+import GlobalLoader from "../components/GlobalLoader";
 // ==========================================
 // PROFILE SCREEN
 // ==========================================
 
 export default function ProfileScreen() {
- 
-
   // ==========================================
   // PROFILE STATE
   // ==========================================
 
-  const [user, setUser] =
-    useState<StoredUser | null>(null);
+  const [user, setUser] = useState<StoredUser | null>(null);
 
-  const [tripCount, setTripCount] =
-    useState<number | null>(null);
+  const [tripCount, setTripCount] = useState<number | null>(null);
 
-  const [loading, setLoading] =
-    useState(true);
+  const [loading, setLoading] = useState(true);
 
-  const [refreshing, setRefreshing] =
-    useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const [loggingOut, setLoggingOut] =
-    useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
-  const [errorMessage, setErrorMessage] =
-    useState("");
+  const [errorMessage, setErrorMessage] = useState("");
 
   const requestRef = useRef(0);
 
   const logoutRef = useRef(false);
-  const { signOut } = useClerk();
+  // const { signOut } = useClerk();
 
   // ==========================================
   // LOAD PROFILE
   // ==========================================
 
-  const loadProfile = useCallback(
-    async (refresh = false) => {
-      if (logoutRef.current) return;
+  const loadProfile = useCallback(async (refresh = false) => {
+    if (logoutRef.current) return;
 
-      const requestId = ++requestRef.current;
+    const requestId = ++requestRef.current;
 
-      if (refresh) {
-        setRefreshing(true);
+    if (refresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
+    setErrorMessage("");
+
+    try {
+      // Load locally saved user first
+
+      const cachedUser = await getUser();
+
+      if (requestId !== requestRef.current || logoutRef.current) {
+        return;
+      }
+
+      if (cachedUser) {
+        setUser(cachedUser);
+
+        setLoading(false);
+      }
+
+      // Fetch latest profile and trip information
+
+      const [profileResult, roomsResult] = await Promise.allSettled([
+        getProfile(),
+        getMyRooms(),
+      ]);
+
+      if (requestId !== requestRef.current || logoutRef.current) {
+        return;
+      }
+
+      // ==========================================
+      // TRIP STATISTICS
+      // ==========================================
+
+      if (roomsResult.status === "fulfilled") {
+        const rooms = roomsResult.value.rooms;
+
+        setTripCount(Array.isArray(rooms) ? rooms.length : null);
       } else {
-        setLoading(true);
+        setTripCount(null);
       }
 
-      setErrorMessage("");
+      // ==========================================
+      // PROFILE INFORMATION
+      // ==========================================
 
-      try {
-        // Load locally saved user first
+      if (profileResult.status === "fulfilled") {
+        const latestUser = profileResult.value;
 
-        const cachedUser = await getUser();
-
-        if (
-          requestId !== requestRef.current ||
-          logoutRef.current
-        ) {
+        if (requestId !== requestRef.current || logoutRef.current) {
           return;
         }
 
-        if (cachedUser) {
-          setUser(cachedUser);
+        setUser(latestUser);
 
-          setLoading(false);
-        }
+        // Update locally stored profile
 
-        // Fetch latest profile and trip information
-
-        const [profileResult, roomsResult] =
-          await Promise.allSettled([
-            getProfile(),
-            getMyRooms(),
-          ]);
-
-        if (
-          requestId !== requestRef.current ||
-          logoutRef.current
-        ) {
-          return;
-        }
-
-        // ==========================================
-        // TRIP STATISTICS
-        // ==========================================
-
-        if (roomsResult.status === "fulfilled") {
-          const rooms = roomsResult.value.rooms;
-
-          setTripCount(
-            Array.isArray(rooms)
-              ? rooms.length
-              : null
-          );
-        } else {
-          setTripCount(null);
-        }
-
-        // ==========================================
-        // PROFILE INFORMATION
-        // ==========================================
-
-        if (
-          profileResult.status === "fulfilled"
-        ) {
-          const latestUser =
-            profileResult.value;
-
-          if (
-            requestId !== requestRef.current ||
-            logoutRef.current
-          ) {
-            return;
-          }
-
-          setUser(latestUser);
-
-          // Update locally stored profile
-
-          await saveUser(latestUser);
-        } else {
-          setErrorMessage(
-            cachedUser
-              ? "Showing saved profile. Could not refresh."
-              : "Unable to load your profile."
-          );
-        }
-      } catch (error) {
-        if (
-          requestId === requestRef.current &&
-          !logoutRef.current
-        ) {
-          setErrorMessage(
-            "Unable to refresh your profile."
-          );
-        }
-
-        if (__DEV__) {
-          console.error(
-            "Profile loading failed:",
-            error
-          );
-        }
-      } finally {
-        if (
-          requestId === requestRef.current &&
-          !logoutRef.current
-        ) {
-          setLoading(false);
-
-          setRefreshing(false);
-        }
+        await saveUser(latestUser);
+      } else {
+        setErrorMessage(
+          cachedUser
+            ? "Showing saved profile. Could not refresh."
+            : "Unable to load your profile.",
+        );
       }
-    },
-    []
-  );
+    } catch (error) {
+      if (requestId === requestRef.current && !logoutRef.current) {
+        setErrorMessage("Unable to refresh your profile.");
+      }
+
+      if (__DEV__) {
+        console.error("Profile loading failed:", error);
+      }
+    } finally {
+      if (requestId === requestRef.current && !logoutRef.current) {
+        setLoading(false);
+
+        setRefreshing(false);
+      }
+    }
+  }, []);
 
   // ==========================================
   // REFRESH WHEN SCREEN OPENS
@@ -217,7 +167,7 @@ export default function ProfileScreen() {
 
         requestRef.current++;
       };
-    }, [loadProfile])
+    }, [loadProfile]),
   );
 
   // ==========================================
@@ -239,49 +189,47 @@ export default function ProfileScreen() {
   // ==========================================
 
   async function handleLogout() {
-  if (logoutRef.current) return;
+    if (logoutRef.current) return;
 
-  logoutRef.current = true;
+    logoutRef.current = true;
 
-  requestRef.current++;
+    requestRef.current++;
 
-  setLoggingOut(true);
+    setLoggingOut(true);
 
-  try {
-    const result = await logoutUser();
+    try {
+      const result = await logoutUser();
 
-    if (!result.trackingStopped) {
-      Alert.alert(
-        "Location warning",
-        "Background tracking could not be stopped completely."
-      );
+      if (!result.trackingStopped) {
+        Alert.alert(
+          "Location warning",
+          "Background tracking could not be stopped completely.",
+        );
+      }
+
+      // Logout from Clerk
+
+      // await signOut();
+      notify.logoutSuccess();
+
+      console.log("✅ Logout successful");
+
+      // Protected routes automatically
+      // return the user to login
+    } catch (error) {
+      logoutRef.current = false;
+
+      setLoggingOut(false);
+
+      setLoading(false);
+
+      setRefreshing(false);
+
+      console.error("Logout failed:", error);
+
+      showError("Logout failed", "Please try again.");
     }
-
-    // Logout from Clerk
-
-    await signOut();
-
-    console.log("✅ Logout successful");
-
-    // Protected routes automatically
-    // return the user to login
-  } catch (error) {
-    logoutRef.current = false;
-
-    setLoggingOut(false);
-
-    setLoading(false);
-
-    setRefreshing(false);
-
-    console.error("Logout failed:", error);
-
-    Alert.alert(
-      "Logout failed",
-      "Please try again."
-    );
   }
-}
 
   // ==========================================
   // LOGOUT CONFIRMATION
@@ -308,7 +256,7 @@ export default function ProfileScreen() {
             void handleLogout();
           },
         },
-      ]
+      ],
     );
   }
 
@@ -328,27 +276,20 @@ export default function ProfileScreen() {
   // APPLICATION VERSION
   // ==========================================
 
-  const version =
-    Constants.expoConfig?.version ?? "1.0.0";
+  const version = Constants.expoConfig?.version ?? "1.0.0";
 
   // ==========================================
   // ACCOUNT CREATION DATE
   // ==========================================
 
-  const createdDate = user?.createdAt
-    ? new Date(user.createdAt)
-    : null;
+  const createdDate = user?.createdAt ? new Date(user.createdAt) : null;
 
   const memberSince =
-    createdDate &&
-    Number.isFinite(createdDate.getTime())
-      ? createdDate.toLocaleDateString(
-          "en-IN",
-          {
-            month: "short",
-            year: "numeric",
-          }
-        )
+    createdDate && Number.isFinite(createdDate.getTime())
+      ? createdDate.toLocaleDateString("en-IN", {
+          month: "short",
+          year: "numeric",
+        })
       : null;
 
   // ==========================================
@@ -382,16 +323,10 @@ export default function ProfileScreen() {
             pressed && styles.pressed,
           ]}
         >
-          <Ionicons
-            name="arrow-back"
-            size={23}
-            color={colors.heading}
-          />
+          <Ionicons name="arrow-back" size={23} color={colors.heading} />
         </Pressable>
 
-        <Text style={styles.headerTitle}>
-          My profile
-        </Text>
+        <Text style={styles.headerTitle}>My profile</Text>
 
         <View style={styles.headerSpacer} />
       </View>
@@ -416,15 +351,8 @@ export default function ProfileScreen() {
         {/* LOADING */}
 
         {loading ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator
-              size="large"
-              color={colors.primary}
-            />
-
-            <Text style={styles.loadingText}>
-              Loading your profile...
-            </Text>
+          <View style={{ marginVertical: 40 }}>
+            <GlobalLoader size={140} message="Loading your profile..." />
           </View>
         ) : (
           <>
@@ -435,10 +363,7 @@ export default function ProfileScreen() {
             <View style={styles.profileCard}>
               {/* DECORATIVE BACKGROUND ICON */}
 
-              <View
-                pointerEvents="none"
-                style={styles.decorativeIcon}
-              >
+              <View pointerEvents="none" style={styles.decorativeIcon}>
                 <Ionicons
                   name="navigate"
                   size={180}
@@ -450,9 +375,7 @@ export default function ProfileScreen() {
 
               <View style={styles.avatar}>
                 {initials ? (
-                  <Text style={styles.initials}>
-                    {initials}
-                  </Text>
+                  <Text style={styles.initials}>{initials}</Text>
                 ) : (
                   <Ionicons
                     name="person-outline"
@@ -464,19 +387,13 @@ export default function ProfileScreen() {
 
               {/* USER NAME */}
 
-              <Text
-                style={styles.name}
-                numberOfLines={2}
-              >
+              <Text style={styles.name} numberOfLines={2}>
                 {user?.name || "SyncFleet member"}
               </Text>
 
               {/* USER EMAIL */}
 
-              <Text
-                style={styles.email}
-                selectable
-              >
+              <Text style={styles.email} selectable>
                 {user?.email || "Email unavailable"}
               </Text>
 
@@ -488,31 +405,21 @@ export default function ProfileScreen() {
                 {/* TOTAL TRIPS */}
 
                 <View style={styles.statItem}>
-                  <Text style={styles.statValue}>
-                    {tripCount ?? "—"}
-                  </Text>
+                  <Text style={styles.statValue}>{tripCount ?? "—"}</Text>
 
-                  <Text style={styles.statLabel}>
-                    My trips
-                  </Text>
+                  <Text style={styles.statLabel}>My trips</Text>
                 </View>
 
                 {/* ACCOUNT CREATION DATE */}
 
                 {memberSince && (
                   <>
-                    <View
-                      style={styles.verticalDivider}
-                    />
+                    <View style={styles.verticalDivider} />
 
                     <View style={styles.statItem}>
-                      <Text style={styles.statValue}>
-                        {memberSince}
-                      </Text>
+                      <Text style={styles.statValue}>{memberSince}</Text>
 
-                      <Text style={styles.statLabel}>
-                        Member since
-                      </Text>
+                      <Text style={styles.statLabel}>Member since</Text>
                     </View>
                   </>
                 )}
@@ -541,11 +448,7 @@ export default function ProfileScreen() {
                   {errorMessage} Tap to retry.
                 </Text>
 
-                <Ionicons
-                  name="refresh-outline"
-                  size={19}
-                  color="#B45309"
-                />
+                <Ionicons name="refresh-outline" size={19} color="#B45309" />
               </Pressable>
             )}
 
@@ -553,9 +456,7 @@ export default function ProfileScreen() {
             {/* ACCOUNT INFORMATION */}
             {/* ================================== */}
 
-            <Text style={styles.sectionTitle}>
-              Account information
-            </Text>
+            <Text style={styles.sectionTitle}>Account information</Text>
 
             <View style={styles.card}>
               {/* FULL NAME */}
@@ -570,9 +471,7 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.rowBody}>
-                  <Text style={styles.label}>
-                    Full name
-                  </Text>
+                  <Text style={styles.label}>Full name</Text>
 
                   <Text style={styles.value}>
                     {user?.name || "Unavailable"}
@@ -594,14 +493,9 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.rowBody}>
-                  <Text style={styles.label}>
-                    Email address
-                  </Text>
+                  <Text style={styles.label}>Email address</Text>
 
-                  <Text
-                    style={styles.value}
-                    selectable
-                  >
+                  <Text style={styles.value} selectable>
                     {user?.email || "Unavailable"}
                   </Text>
                 </View>
@@ -612,24 +506,16 @@ export default function ProfileScreen() {
             {/* APPLICATION INFORMATION */}
             {/* ================================== */}
 
-            <Text style={styles.sectionTitle}>
-              About
-            </Text>
+            <Text style={styles.sectionTitle}>About</Text>
 
             <View style={styles.card}>
               <View style={styles.row}>
                 <View style={styles.iconBox}>
-                  <Ionicons
-                    name="navigate"
-                    size={22}
-                    color={colors.primary}
-                  />
+                  <Ionicons name="navigate" size={22} color={colors.primary} />
                 </View>
 
                 <View style={styles.rowBody}>
-                  <Text style={styles.value}>
-                    SyncFleet
-                  </Text>
+                  <Text style={styles.value}>SyncFleet</Text>
 
                   <Text style={styles.appTagline}>
                     Keep your group together.
@@ -637,9 +523,7 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.versionBadge}>
-                  <Text style={styles.version}>
-                    v{version}
-                  </Text>
+                  <Text style={styles.version}>v{version}</Text>
                 </View>
               </View>
             </View>
@@ -667,35 +551,22 @@ export default function ProfileScreen() {
         >
           {loggingOut ? (
             <>
-              <ActivityIndicator
-                size="small"
-                color="#DC2626"
-              />
+              <ActivityIndicator size="small" color="#DC2626" />
 
-              <Text style={styles.logoutText}>
-                Logging out...
-              </Text>
+              <Text style={styles.logoutText}>Logging out...</Text>
             </>
           ) : (
             <>
-              <Ionicons
-                name="log-out-outline"
-                size={23}
-                color="#DC2626"
-              />
+              <Ionicons name="log-out-outline" size={23} color="#DC2626" />
 
-              <Text style={styles.logoutText}>
-                Log out
-              </Text>
+              <Text style={styles.logoutText}>Log out</Text>
             </>
           )}
         </Pressable>
 
         {/* FOOTER */}
 
-        <Text style={styles.footer}>
-          SyncFleet · Travel together
-        </Text>
+        <Text style={styles.footer}>SyncFleet · Travel together</Text>
       </ScrollView>
     </SafeAreaView>
   );
