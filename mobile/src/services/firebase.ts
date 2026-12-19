@@ -26,11 +26,19 @@ export const SessionReady =
   createContext<() => void>(() => {});
 
 // ==========================================
+// BUILD VARIANT
+// ==========================================
+
+const isBeta =
+  process.env.EXPO_PUBLIC_APP_VARIANT === "beta";
+
+// ==========================================
 // GOOGLE CONFIGURATION
 // ==========================================
 
-const webClientId =
-  process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim();
+const webClientId = isBeta
+  ? process.env.EXPO_PUBLIC_GOOGLE_BETA_WEB_CLIENT_ID?.trim()
+  : process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim();
 
 if (webClientId) {
   GoogleSignin.configure({

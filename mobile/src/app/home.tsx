@@ -13,6 +13,7 @@ import {
   Text,
   Pressable,
   View,
+  Image,
 } from "react-native";
 
 import {
@@ -206,13 +207,15 @@ export default function HomeScreen() {
 
         <View style={styles.header}>
           <View style={styles.brand}>
-            <View style={styles.logoBox}>
-              <Ionicons
-                name="navigate"
-                size={24}
-                color="#FFFFFF"
-              />
-            </View>
+          <Image
+  source={require("../../assets/images/syncfleet-icon.png")}
+  style={{
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+  }}
+  resizeMode="contain"
+/>
 
             <Text style={styles.logo}>
               Sync

@@ -498,14 +498,17 @@ export default function LoginScreen() {
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={styles.container}
     >
-      <View style={styles.logoBox}>
-        <Ionicons
-          name="navigate"
-          size={38}
-          color="#FFFFFF"
-        />
-      </View>
-
+     <Image
+  source={require("../../assets/images/syncfleet-icon.png")}
+  style={{
+    width: 80,
+    height: 80,
+    borderRadius: 24,
+    marginBottom: 14,
+    alignSelf: "center",
+  }}
+  resizeMode="contain"
+/>
       <Text style={styles.logo}>
         Sync
         <Text style={{ color: "#047857" }}>

@@ -57,5 +57,10 @@ Desktop.ini
 *.swp
 *.swo
 *~
-
+google-services-beta.json
 /dumpstate.txt
+
+
+credentials.json
+*.jks
+*.keystore

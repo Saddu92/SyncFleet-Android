@@ -1,3 +1,5 @@
+
+
 {
   "build": {
     "development": {
@@ -12,6 +14,17 @@
     "preview": {
       "distribution": "internal",
       "environment": "preview",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+
+    "beta": {
+      "distribution": "internal",
+      "environment": "preview",
+      "env": {
+        "EXPO_PUBLIC_APP_VARIANT": "beta"
+      },
       "android": {
         "buildType": "apk"
       }
